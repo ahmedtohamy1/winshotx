@@ -10,6 +10,19 @@ fn main() {
     // Con esto, cualquier cambio en dist/ obliga a volver a enlazar el binario.
     marcar(Path::new("../dist"));
 
+    // En Windows embebe el manifest que pide elevación (requireAdministrator) para
+    // poder capturar ventanas elevadas como Administrador de tareas. Se hace vía
+    // tauri_build WindowsAttributes para no duplicar el recurso VERSION que también
+    // genera Tauri (usar winres aparte daba LNK1123 duplicate VERSION).
+    #[cfg(windows)]
+    {
+        let manifest = std::fs::read_to_string("manifest.xml").expect("manifest.xml not found");
+        let windows = tauri_build::WindowsAttributes::new().app_manifest(manifest);
+        let attrs = tauri_build::Attributes::new().windows_attributes(windows);
+        tauri_build::try_build(attrs).expect("tauri build failed");
+        return;
+    }
+    #[cfg(not(windows))]
     tauri_build::build()
 }
 
