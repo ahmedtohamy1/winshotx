@@ -121,16 +121,23 @@ describe("las ventanas del sistema que se ven en esta pantalla", () => {
 });
 
 describe("que ventana coge el punto", () => {
+  // Orden z: delante primero (topmost), detras después — así lo manda Rust EnumWindows
   const APILADAS = [
-    { title: "la de detras", rect: { x: 0, y: 0, width: 1000, height: 800 } },
     { title: "la de delante", rect: { x: 100, y: 100, width: 300, height: 200 } },
+    { title: "la de detras", rect: { x: 0, y: 0, width: 1000, height: 800 } },
+  ];
+  const GRANDE_ARRIBA = [
+    { title: "grande delante", rect: { x: 0, y: 0, width: 1000, height: 800 } },
+    { title: "pequeña detras", rect: { x: 100, y: 100, width: 300, height: 200 } },
   ];
 
-  it("coge la mas pequenna, que es la que esta encima", () => {
+  it("coge la de arriba (primera en z-order), no la más pequeña", () => {
     expect(ventanaBajoElPunto(APILADAS, 200, 150)?.title).toBe("la de delante");
+    // Si la grande está delante, aunque la pequeña sea más chica, gana la grande
+    expect(ventanaBajoElPunto(GRANDE_ARRIBA, 200, 150)?.title).toBe("grande delante");
   });
 
-  it("fuera de la pequenna coge la grande", () => {
+  it("fuera de la de arriba coge la de detrás", () => {
     expect(ventanaBajoElPunto(APILADAS, 700, 600)?.title).toBe("la de detras");
   });
 
@@ -139,8 +146,9 @@ describe("que ventana coge el punto", () => {
   });
 
   it("el borde de abajo y el de la derecha ya estan fuera de la ventana", () => {
-    // 100 + 300 = 400: el pixel 400 es el primero de fuera.
-    expect(ventanaBajoElPunto([APILADAS[1]], 400, 150)).toBeNull();
-    expect(ventanaBajoElPunto([APILADAS[1]], 399, 150)?.title).toBe("la de delante");
+    // 100 + 300 = 400: el pixel 400 es el primero de fuera (ventana pequeña 100,100,300x200).
+    const pequena = [APILADAS[0]];
+    expect(ventanaBajoElPunto(pequena, 400, 150)).toBeNull();
+    expect(ventanaBajoElPunto(pequena, 399, 150)?.title).toBe("la de delante");
   });
 });

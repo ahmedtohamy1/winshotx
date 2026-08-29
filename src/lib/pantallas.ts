@@ -101,18 +101,24 @@ export function ventanasDeEstaPantalla(
     );
 }
 
-/** La ventana mas pequenna que hay bajo un punto, que es la que esta encima de las demas. */
+/**
+ * La ventana que hay bajo un punto — la que el usuario ve arriba.
+ *
+ * `ventanas` viene ya ordenada de adelante hacia atrás (z-order) desde
+ * Rust `EnumWindows` (topmost primero). La primera que contiene el punto es
+ * la que se ve, por más que haya otra más pequeña debajo. Cuando se apilan
+ * 5-6 ventanas, el heurístico de "la más pequeña" fallaba si la de arriba
+ * era grande (ej. Explorador maximizado sobre una calculadora).
+ */
 export function ventanaBajoElPunto(
   ventanas: VentanaDelSistema[],
   x: number,
   y: number,
 ): VentanaDelSistema | null {
-  const dentro = ventanas.filter(
-    (v) =>
-      x >= v.rect.x && y >= v.rect.y && x < v.rect.x + v.rect.width && y < v.rect.y + v.rect.height,
-  );
-  if (dentro.length === 0) return null;
-  return dentro.reduce((mejor, v) =>
-    v.rect.width * v.rect.height < mejor.rect.width * mejor.rect.height ? v : mejor,
-  );
+  for (const v of ventanas) {
+    if (x >= v.rect.x && y >= v.rect.y && x < v.rect.x + v.rect.width && y < v.rect.y + v.rect.height) {
+      return v;
+    }
+  }
+  return null;
 }

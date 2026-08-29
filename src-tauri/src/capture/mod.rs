@@ -147,12 +147,124 @@ pub fn freeze_all(dir: &Path) -> Result<Vec<Freeze>> {
 }
 
 /// Rectangulos de las ventanas visibles, para el ajuste automatico del overlay.
+///
+/// En Windows se enumeran con `EnumWindows` que ya va en z-order (topmost primero)
+/// y con `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` para el marco real
+/// sin la sombra. Cuando hay 6 ventanas apiladas, el orden es lo que decide
+/// cuál se ve arriba — antes se elegía "la más pequeña" y una ventana grande
+/// delante se perdía tras una calculadora pequeña detrás.
+#[cfg(windows)]
+pub fn window_rects() -> Vec<WindowRect> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible,
+    };
+
+    let own_pid = std::process::id();
+    let mut hwnds: Vec<HWND> = Vec::new();
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let out = &mut *(lparam.0 as *mut Vec<HWND>);
+        out.push(hwnd);
+        BOOL(1)
+    }
+
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut hwnds as *mut _ as isize));
+    }
+
+    let mut out = Vec::new();
+    for hwnd in hwnds {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                continue;
+            }
+            if IsIconic(hwnd).as_bool() {
+                continue;
+            }
+            // UWP / Virtual desktops: ventanas "cloaked" no se ven pero EnumWindows las lista
+            let mut cloaked: u32 = 0;
+            let _ = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut _ as *mut _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            if cloaked != 0 {
+                continue;
+            }
+            // Filtra tool windows / tooltips por estilo extendido? No es crítico, pero evita
+            // que un tooltip de 200x40 tape la detección. Se deja pasar por ahora porque
+            // algunos popups útiles también son TOOLWINDOW y se perderían.
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == own_pid {
+                continue;
+            }
+
+            // Rect del marco extendido (sin sombra) — más fiel al recorte
+            let mut rect = RECT::default();
+            let mut got_extended = false;
+            let mut ext = RECT::default();
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                &mut ext as *mut _ as *mut _,
+                std::mem::size_of::<RECT>() as u32,
+            )
+            .is_ok()
+            {
+                let w = ext.right - ext.left;
+                let h = ext.bottom - ext.top;
+                if w > 0 && h > 0 {
+                    rect = ext;
+                    got_extended = true;
+                }
+            }
+            if !got_extended {
+                if GetWindowRect(hwnd, &mut rect).is_err() {
+                    continue;
+                }
+            }
+            let width = (rect.right - rect.left) as u32;
+            let height = (rect.bottom - rect.top) as u32;
+            if width < 40 || height < 40 {
+                continue;
+            }
+
+            let mut buf = [0u16; 512];
+            let len = GetWindowTextW(hwnd, &mut buf);
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+
+            // Titulos vacíos a veces son ventanas de fondo inútiles; pero algunas apps
+            // (ej. Task Manager en W11) pueden tener título vacío un frame al iniciar.
+            // Las dejamos: el frontend filtra por tamaño y el usuario no las ve.
+
+            out.push(WindowRect {
+                title,
+                rect: Rect {
+                    x: rect.left,
+                    y: rect.top,
+                    width,
+                    height,
+                },
+            });
+        }
+    }
+    out
+}
+
+/// Fallback no-Windows: mantiene el comportamiento previo con xcap.
+#[cfg(not(windows))]
 pub fn window_rects() -> Vec<WindowRect> {
     let Ok(windows) = xcap::Window::all() else {
         return Vec::new();
     };
-    // Las ventanas del propio overlay tapan la pantalla entera y se enumeran como
-    // cualquier otra: sin este filtro, el ajuste automatico se ofreceria a si mismo.
     let own_pid = std::process::id();
     windows
         .iter()
