@@ -20,12 +20,12 @@ import type {
 export const overlayBootstrap = (monitorId: number) =>
   invoke<OverlayPayload>("overlay_bootstrap", { monitorId });
 
-export const captureStill = (region: Rect, action: StillAction) =>
-  invoke<StillResult>("capture_still", { region, action });
+export const captureStill = (region: Rect, action: StillAction, annotations?: import("./anotaciones").Anotacion[]) =>
+  invoke<StillResult>("capture_still", { region, action, annotations: annotations ?? null });
 
 /** Todas las pantallas en una sola imagen, cada una en su sitio real. */
-export const captureAllScreens = (action: StillAction) =>
-  invoke<StillResult>("capture_all_screens", { action });
+export const captureAllScreens = (action: StillAction, annotations?: import("./anotaciones").Anotacion[]) =>
+  invoke<StillResult>("capture_all_screens", { action, annotations: annotations ?? null });
 
 /** Respaldo del fondo del overlay cuando el protocolo asset no responde. */
 export const freezeBytes = (monitorId: number) =>

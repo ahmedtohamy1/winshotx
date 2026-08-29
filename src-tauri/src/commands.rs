@@ -100,12 +100,22 @@ pub async fn freeze_bytes(
 }
 
 #[tauri::command]
-pub async fn capture_still(app: AppHandle, region: Rect, action: String) -> Result<StillResult> {
-    let image = {
+pub async fn capture_still(
+    app: AppHandle,
+    region: Rect,
+    action: String,
+    annotations: Option<Vec<crate::encode::anotacion::Anotacion>>,
+) -> Result<StillResult> {
+    let mut image = {
         let state = app.state::<AppState>();
         let freezes = state.freezes.read();
         capture::crop_from_freeze(&freezes, region)?
     };
+    if let Some(marks) = annotations {
+        if !marks.is_empty() {
+            crate::encode::anotacion::pintar(&mut image, &marks);
+        }
+    }
     // Se recuerda solo si el recorte ha salido bien: repetir una region que fallo no
     // repetiria nada. Y solo aqui, no en `capture_all_screens`, porque "la ultima region"
     // que tiene sentido repetir es un recorte, no el escritorio entero.
@@ -119,12 +129,21 @@ pub async fn capture_still(app: AppHandle, region: Rect, action: String) -> Resu
 /// y aqui no hay una pantalla: hay todas. La region que sale es el escritorio virtual
 /// entero, y es la que se guarda en la sesion si se abre el editor.
 #[tauri::command]
-pub async fn capture_all_screens(app: AppHandle, action: String) -> Result<StillResult> {
-    let (image, region) = {
+pub async fn capture_all_screens(
+    app: AppHandle,
+    action: String,
+    annotations: Option<Vec<crate::encode::anotacion::Anotacion>>,
+) -> Result<StillResult> {
+    let (mut image, region) = {
         let state = app.state::<AppState>();
         let freezes = state.freezes.read();
         capture::stitch_all(&freezes)?
     };
+    if let Some(marks) = annotations {
+        if !marks.is_empty() {
+            crate::encode::anotacion::pintar(&mut image, &marks);
+        }
+    }
     entregar(&app, image, region, &action)
 }
 

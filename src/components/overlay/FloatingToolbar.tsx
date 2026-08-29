@@ -1,8 +1,9 @@
-import { Check, Circle, Copy, Download, Pencil, Pin, Type, X } from "lucide-react";
+import { ArrowUpRight, Check, Circle, Copy, Download, Pencil, Pin, Square, Type, Undo2, X } from "lucide-react";
 import type { CaptureMode } from "../../lib/types";
 import { GlassPanel } from "../ui/GlassPanel";
 import { IconButton } from "../ui/IconButton";
 import { useT } from "../../lib/i18n";
+import { COLORES } from "../../lib/anotaciones";
 
 interface Props {
   left: number;
@@ -21,6 +22,13 @@ interface Props {
   onText: () => void;
   onRecord: () => void;
   onCancel: () => void;
+  herramienta?: "arrow" | "box" | null;
+  onArrow?: () => void;
+  onBox?: () => void;
+  color?: string;
+  onColor?: (c: string) => void;
+  marcasCount?: number;
+  onUndo?: () => void;
 }
 
 /**
@@ -43,6 +51,13 @@ export function FloatingToolbar({
   onText,
   onRecord,
   onCancel,
+  herramienta = null,
+  onArrow,
+  onBox,
+  color = COLORES[0],
+  onColor,
+  marcasCount = 0,
+  onUndo,
 }: Props) {
   const t = useT();
   return (
@@ -57,7 +72,7 @@ export function FloatingToolbar({
             <IconButton
               icon={Copy}
               label={t("Copiar")}
-              shortcut="Enter"
+              shortcut="Ctrl+C"
               onClick={onCopy}
               disabled={busy}
             />
@@ -68,6 +83,51 @@ export function FloatingToolbar({
               onClick={onSave}
               disabled={busy}
             />
+            <span className="mx-0.5 h-5 w-px bg-white/10" />
+            <IconButton
+              icon={ArrowUpRight}
+              label={t("Flecha")}
+              onClick={onArrow}
+              disabled={busy}
+              active={herramienta === "arrow"}
+            />
+            <IconButton
+              icon={Square}
+              label={t("Rectángulo")}
+              onClick={onBox}
+              disabled={busy}
+              active={herramienta === "box"}
+            />
+            {marcasCount > 0 && onUndo && (
+              <IconButton
+                icon={Undo2}
+                label={t("Deshacer")}
+                shortcut="Ctrl+Z"
+                onClick={onUndo}
+                disabled={busy}
+              />
+            )}
+            {/* Color dots - only show when annotation active or has marks */}
+            {(herramienta || marcasCount > 0) && onColor && (
+              <>
+                <span className="mx-0.5 h-5 w-px bg-white/10" />
+                <div className="flex items-center gap-1 px-1">
+                  {COLORES.slice(0, 4).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => onColor(c)}
+                      title={c}
+                      aria-label={c}
+                      aria-pressed={color === c}
+                      style={{ background: c }}
+                      className={`size-[18px] rounded-full border-2 transition-all ${color === c ? "border-white scale-110 shadow-sm" : "border-white/20 hover:border-white/50"}`}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+            <span className="mx-0.5 h-5 w-px bg-white/10" />
             <IconButton
               icon={Pencil}
               label={t("Editar")}

@@ -29,6 +29,7 @@ import {
   type Rect,
   type StillAction,
 } from "../../lib/types";
+import { COLORES, type Anotacion } from "../../lib/anotaciones";
 import { BootScreen } from "./BootScreen";
 import { DimensionBadge } from "./DimensionBadge";
 import { FloatingToolbar } from "./FloatingToolbar";
@@ -128,6 +129,27 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
   const pantallaRef = useRef(false);
   pantallaRef.current = pantallaEntera;
 
+  // Quick annotation state
+  const [herramientaRapida, setHerramientaRapida] = useState<"arrow" | "box" | null>(null);
+  const [marcasRapidas, setMarcasRapidas] = useState<Anotacion[]>([]);
+  const [colorRapido, setColorRapido] = useState<string>(COLORES[0]);
+  const [borradorRapido, setBorradorRapido] = useState<Anotacion | null>(null);
+  const herramientaRef = useRef(herramientaRapida);
+  herramientaRef.current = herramientaRapida;
+  const marcasRef = useRef(marcasRapidas);
+  marcasRef.current = marcasRapidas;
+  const borradorRef = useRef(borradorRapido);
+  borradorRef.current = borradorRapido;
+
+  const toggleHerramienta = useCallback((kind: "arrow" | "box") => {
+    setHerramientaRapida((prev) => (prev === kind ? null : kind));
+    setBorradorRapido(null);
+  }, []);
+  const undoMarca = useCallback(() => {
+    setMarcasRapidas((prev) => prev.slice(0, -1));
+    setBorradorRapido(null);
+  }, []);
+
   /**
    * Cambia el estado de la barra en TODAS las pantallas.
    *
@@ -210,6 +232,9 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
     setBusy(false);
     setError(null);
     setBootError(null);
+    setHerramientaRapida(null);
+    setMarcasRapidas([]);
+    setBorradorRapido(null);
 
     try {
       // Cuando se reutiliza una ventana, el backend manda el payload ya hecho en el
@@ -295,14 +320,15 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
       setBusy(true);
       setError(null);
       try {
-        await captureStill(toPhysical(rect), action);
+        const ann = marcasRapidas.length ? marcasRapidas : undefined;
+        await captureStill(toPhysical(rect), action, ann);
       } catch (e) {
         setError(String(e));
       } finally {
         setBusy(false);
       }
     },
-    [payload, busy, toPhysical],
+    [payload, busy, toPhysical, marcasRapidas],
   );
 
   /**
@@ -329,14 +355,15 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
       setBusy(true);
       setError(null);
       try {
-        await captureAllScreens(action);
+        const ann = marcasRapidas.length ? marcasRapidas : undefined;
+        await captureAllScreens(action, ann);
       } catch (e) {
         setError(String(e));
       } finally {
         setBusy(false);
       }
     },
-    [busy],
+    [busy, marcasRapidas],
   );
 
   const runStill = useCallback(
@@ -403,6 +430,14 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
       switch (e.key) {
         case "Escape":
           e.preventDefault();
+          if (borradorRef.current) {
+            setBorradorRapido(null);
+            return;
+          }
+          if (herramientaRef.current) {
+            setHerramientaRapida(null);
+            return;
+          }
           if (selectionRef.current) setSelection(null);
           else void cancelCapture();
           return;
@@ -433,25 +468,38 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
           return;
       }
       const key = e.key.toLowerCase();
-      if (key === "s" && e.ctrlKey) {
+      const ctrlOrCmd = e.ctrlKey || e.metaKey;
+      if (ctrlOrCmd && key === "z") {
+        e.preventDefault();
+        if (borradorRef.current) setBorradorRapido(null);
+        else if (marcasRef.current.length) setMarcasRapidas((prev) => prev.slice(0, -1));
+        return;
+      }
+      if (ctrlOrCmd && key === "c") {
+        e.preventDefault();
+        void runStill("copy");
+        return;
+      } else if (ctrlOrCmd && key === "s") {
         e.preventDefault();
         void runStill("save");
-      } else if (key === "a" && e.ctrlKey) {
+        return;
+      } else if (ctrlOrCmd && key === "a") {
         e.preventDefault();
         const todo = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
         if (!alVuelo) setSelection(todo);
         else if (modo !== "still") void grabarRegion(todo, modo);
         else void capturarRegion(todo, "copy");
-      } else if (key === "e") {
+        return;
+      } else if (key === "e" && !ctrlOrCmd) {
         void runStill("edit");
-      } else if (key === "a") {
+      } else if (key === "a" && !ctrlOrCmd) {
         // Anclar. `Ctrl+A` de aqui arriba es otra cosa (toda la pantalla), y no chocan:
         // la letra sola actua sobre el recorte y con Ctrl cambia lo que se recorta.
         void runStill("pin");
-      } else if (key === "t") {
+      } else if (key === "t" && !ctrlOrCmd) {
         // El texto de la captura al portapapeles, leido por el motor de Windows.
         void runStill("text");
-      } else if (key === "c") {
+      } else if (key === "c" && !ctrlOrCmd) {
         // El color que hay debajo del cursor. La lupa ya lo ensennaba y no habia forma de
         // llevarselo; asi el cuentagotas no es una herramienta mas, es una tecla.
         //
@@ -460,23 +508,23 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
         void copyColor(hexRef.current)
           .then(() => setColorCopiado(hexRef.current))
           .catch((err) => setError(String(err)));
-      } else if (key === "p") {
+      } else if (key === "p" && !ctrlOrCmd) {
         difundir({ fullScreen: !pantallaRef.current });
-      } else if (key === "f") {
+      } else if (key === "f" && !ctrlOrCmd) {
         difundir({ mode: "still" });
-      } else if (key === "g") {
+      } else if (key === "g" && !ctrlOrCmd) {
         difundir({ mode: "gif" });
-      } else if (key === "v") {
+      } else if (key === "v" && !ctrlOrCmd) {
         difundir({ mode: "video" });
-      } else if (key === "r") {
+      } else if (key === "r" && !ctrlOrCmd) {
         // La misma zona otra vez, sin volver a arrastrar. Solo responde la pantalla donde
         // cayo aquella region: en las demas no hay nada que repetir, asi que no hacen nada
         // en vez de capturar algo que no es.
         const previa = ultimaRegionRef.current;
         if (!previa) return;
         e.preventDefault();
-        // Mismo reparto que `Ctrl+A`: con la barra se deja puesta para retocarla, y con el
-        // perfil "se copia sola" se hace y ya, que es lo que ese perfil promete.
+        // Con la barra se deja puesta para retocarla, y con el perfil "se copia sola" se hace
+        // y ya, que es lo que ese perfil promete.
         if (!alVuelo) setSelection(previa);
         else if (modoRef.current !== "still") void grabarRegion(previa, modoRef.current);
         else void capturarRegion(previa, "copy");
@@ -611,6 +659,15 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
     };
   }, [llevarsePantalla]);
 
+  // Limpiar anotaciones cuando se borra la selección
+  useEffect(() => {
+    if (!selection) {
+      setMarcasRapidas([]);
+      setHerramientaRapida(null);
+      setBorradorRapido(null);
+    }
+  }, [selection]);
+
   const onPointerDown = (e: React.PointerEvent) => {
     if (busy) return;
     // Con "pantalla entera" puesto no hay nada que arrastrar: donde caiga el clic, esa
@@ -623,6 +680,10 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
     const x = e.clientX;
     const y = e.clientY;
     const current = selectionRef.current;
+    // Si hay herramienta de anotación activa y el clic cae dentro de la selección, no mover selección
+    if (herramientaRef.current && current && contains(current, x, y)) {
+      return;
+    }
     if (current && contains(current, x, y)) {
       setMode({ kind: "moving", grabX: x - current.x, grabY: y - current.y, base: current });
       return;
@@ -637,6 +698,51 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
     readHex(e.clientX, e.clientY);
   };
 
+  // Quick annotation handlers (inside selection)
+  const iniciarMarca = useCallback(
+    (e: React.PointerEvent) => {
+      const active = selectionRef.current;
+      if (!active || !herramientaRef.current) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const nx = clamp((e.clientX - active.x) / active.width, 0, 1);
+      const ny = clamp((e.clientY - active.y) / active.height, 0, 1);
+      const nueva: Anotacion = {
+        kind: herramientaRef.current,
+        x1: nx,
+        y1: ny,
+        x2: nx,
+        y2: ny,
+        color: colorRapido,
+        text: "",
+      };
+      setBorradorRapido(nueva);
+      (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    },
+    [colorRapido],
+  );
+  const moverMarca = useCallback(
+    (e: React.PointerEvent) => {
+      const active = selectionRef.current;
+      if (!borradorRef.current || !active) return;
+      const nx = clamp((e.clientX - active.x) / active.width, 0, 1);
+      const ny = clamp((e.clientY - active.y) / active.height, 0, 1);
+      setBorradorRapido({ ...borradorRef.current, x1: borradorRef.current.x1, y1: borradorRef.current.y1, x2: nx, y2: ny, color: borradorRef.current.color, kind: borradorRef.current.kind, text: "" });
+    },
+    [],
+  );
+  const soltarMarca = useCallback(() => {
+    if (!borradorRef.current) return;
+    const b = borradorRef.current;
+    const w = Math.abs(b.x2 - b.x1);
+    const h = Math.abs(b.y2 - b.y1);
+    const dist = Math.hypot(w, h);
+    if (dist > 0.008) {
+      setMarcasRapidas((prev) => [...prev, b]);
+    }
+    setBorradorRapido(null);
+  }, []);
+
   if (!payload || !freezeUrl) {
     return <BootScreen error={bootError} />;
   }
@@ -648,14 +754,16 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
   const highlight = !active && hovered ? hovered : null;
   const toolbarFlip = active ? active.y + active.height + 62 > window.innerHeight : false;
   const magnifierVisible =
-    payload.settings.showMagnifier && !pantallaEntera && (!active || mode.kind === "drawing");
+    payload.settings.showMagnifier && !pantallaEntera && (!active || mode.kind === "drawing") && !herramientaRapida;
+
+  const todasMarcas: Anotacion[] = borradorRapido ? [...marcasRapidas, borradorRapido] : marcasRapidas;
 
   return (
     <div
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       className="relative h-screen w-screen overflow-hidden"
-      style={{ cursor: pantallaEntera ? "pointer" : active ? "default" : "crosshair" }}
+      style={{ cursor: pantallaEntera ? "pointer" : herramientaRapida ? "crosshair" : active ? "default" : "crosshair" }}
     >
       {/* La key fuerza a React a desmontar y crear un <img> nuevo en cada captura, en vez
           de reutilizar el elemento cambiandole el src: asi no hay forma de que el
@@ -719,6 +827,30 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
             left={active.x + 2}
             top={active.y > 26 ? active.y - 26 : active.y + 6}
           />
+          {/* Quick annotation layer inside selection */}
+          <div
+            style={{
+              left: active.x,
+              top: active.y,
+              width: active.width,
+              height: active.height,
+            }}
+            className="absolute overflow-hidden"
+          >
+            <svg
+              viewBox="0 0 1000 1000"
+              preserveAspectRatio="none"
+              className={`absolute inset-0 size-full ${herramientaRapida ? "cursor-crosshair touch-none" : "pointer-events-none"}`}
+              onPointerDown={herramientaRapida ? iniciarMarca : undefined}
+              onPointerMove={herramientaRapida ? moverMarca : undefined}
+              onPointerUp={herramientaRapida ? soltarMarca : undefined}
+              onPointerLeave={herramientaRapida ? soltarMarca : undefined}
+            >
+              {todasMarcas.map((a, i) => (
+                <MarcaRapida key={i} anotacion={a} />
+              ))}
+            </svg>
+          </div>
         </>
       )}
 
@@ -757,7 +889,7 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
         {active && mode.kind === "idle" && !alVuelo && (
           <FloatingToolbar
             key="toolbar"
-            left={clamp(active.x + active.width / 2, 190, window.innerWidth - 190)}
+            left={clamp(active.x + active.width / 2, 280, window.innerWidth - 280)}
             top={toolbarFlip ? active.y - 10 : active.y + active.height + 10}
             flipped={toolbarFlip}
             busy={busy}
@@ -771,6 +903,13 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
               if (selection && modo !== "still") void grabarRegion(selection, modo);
             }}
             onCancel={() => void cancelCapture()}
+            herramienta={herramientaRapida}
+            onArrow={() => toggleHerramienta("arrow")}
+            onBox={() => toggleHerramienta("box")}
+            color={colorRapido}
+            onColor={setColorRapido}
+            marcasCount={marcasRapidas.length}
+            onUndo={undoMarca}
           />
         )}
       </AnimatePresence>
@@ -848,4 +987,42 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
       />
     </div>
   );
+}
+
+function MarcaRapida({ anotacion: a }: { anotacion: Anotacion }) {
+  const [x1, y1, x2, y2] = [a.x1 * 1000, a.y1 * 1000, a.x2 * 1000, a.y2 * 1000];
+  const [izq, arr] = [Math.min(x1, x2), Math.min(y1, y2)];
+  const [ancho, alto] = [Math.abs(x2 - x1), Math.abs(y2 - y1)];
+
+  if (a.kind === "box") {
+    return (
+      <rect
+        x={izq}
+        y={arr}
+        width={ancho}
+        height={alto}
+        fill="none"
+        stroke={a.color}
+        strokeWidth={10}
+        vectorEffect="non-scaling-stroke"
+      />
+    );
+  }
+  if (a.kind === "arrow") {
+    const angulo = Math.atan2(y2 - y1, x2 - x1);
+    const largo = 42;
+    const puntas = [-0.52, 0.52].map((lado) => {
+      const ang = angulo + Math.PI + lado;
+      return [x2 + Math.cos(ang) * largo, y2 + Math.sin(ang) * largo] as [number, number];
+    });
+    return (
+      <g stroke={a.color} strokeWidth={10} fill="none" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round">
+        <line x1={x1} y1={y1} x2={x2} y2={y2} vectorEffect="non-scaling-stroke" />
+        {puntas.map(([px, py], i) => (
+          <line key={i} x1={x2} y1={y2} x2={px} y2={py} vectorEffect="non-scaling-stroke" />
+        ))}
+      </g>
+    );
+  }
+  return null;
 }
