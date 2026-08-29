@@ -1,8 +1,10 @@
 <div align="center">
 
-**English** · [Español](README.es.md)
+**English** · [Español](README.es.md) · **Fork: ahmedtohamy1/winshotx**
 
 <img src="frontlaxweb/social-en.png" alt="winshotx: crop the screen before you blink" width="820">
+
+> **This is a fork of [Mun1to/winshotx](https://github.com/Mun1to/winshotx).** See [Fork differences](#fork--differences-from-upstream) below. Upstream is at `0.2.3`, this fork is at `0.1.22` + cherry-picked fixes and stays without the background `ring` (last-seconds dashcam).
 
 <br>
 
@@ -46,6 +48,22 @@ cannot see it, look behind the `^` arrow on the taskbar.
 and one click downloads it, installs it and restarts the app. Every download is signed and the
 signature is checked before anything is installed, so a tampered file is rejected.
 
+## Fork — differences from upstream
+
+This fork **does not include** the upstream `ring` (always-on background recorder for the last seconds, `Ctrl+Shift+6`). If you need that, use `Mun1to/winshotx` `0.2.x`.
+
+**What this fork adds on top of upstream `0.1.19` plus 4 cherry-picked upstream fixes (`758e928`, `797b133`, `816649f`, `d0d4d8a`):**
+
+| Area | Change |
+|---|---|
+| **Quick annotate in overlay** | After dragging, the floating bar shows **Arrow** + **Rectangle** (red/blue/yellow/black) + `Undo`. Marks are `0-1` normalized to the selection, previewed as SVG (`viewBox 0 0 1000`), and burned into the PNG via Rust `anotacion::pintar` before `copy`/`save`/`pin`/`edit`, so what you see is what you paste. `Ctrl+Z` undoes, `Esc` cancels draft/tool. |
+| **Shortcuts** | `Ctrl+C` = copy + close, `Ctrl+S` = save + close, `Ctrl+A` = select entire monitor (physical `0,0,window.innerWidth/Height`, respects `instant` vs `toolbar` profile) — all `preventDefault` + `metaKey` aware, `C` for color picker no longer triggers on `Ctrl+C`. |
+| **Window snapping** | `capture::window_rects()` now `EnumWindows` in z-order + `DWMWA_CLOAKED`/`DWMWA_EXTENDED_FRAME_BOUNDS`, `ventanaBajoElPunto()` picks first hit in z-order instead of smallest area — 5-6 overlapping windows now pick the one you see. |
+| **Admin capture** | `manifest.xml` + `build.rs` `WindowsAttributes::app_manifest(requireAdministrator)` — app prompts UAC on launch so frozen BMP includes elevated windows like **Task Manager** / installers (otherwise UIPI → black). Previous `CVT1100`/`SXS` fixed by removing duplicate `VERSION` (switched from `winres` to `tauri_build`). |
+| **Perf fixes cherry-picked** | `758e928` count in GB, `797b133` `escalar.rs` box filter 4 ms vs 46 ms, `d0d4d8a` cache read in order (32→26 ms), `816649f` stylesheet fingerprint — verified `vitest 161` + `cargo check` still green. |
+
+Installer still `~2.4 MB`, `0.1.22` at `C:\Users\ahmed\AppData\Local\winshotx\winshotx.exe` (currentUser NSIS) — now `FileVersion 0.1.22` with `requireAdministrator`.
+
 ## What it does
 
 |  |  |
@@ -76,7 +94,7 @@ has the nineteen rows, including the six the Snipping Tool wins.
 | Records GIF | **yes** | no |
 | Frame by frame editor | **yes** | no |
 | Pick your own shortcut | **yes** | no |
-| Draw and annotate on top | no | **yes** |
+| Draw and annotate on top | **quick Arrow/Square in overlay** (burned before copy) + full editor | **yes** |
 | Copy the text out of the image | no | **yes** |
 | System audio when recording | not yet | **yes** |
 | Timer before capturing | no | **yes** |
@@ -104,16 +122,19 @@ has the nineteen rows, including the six the Snipping Tool wins.
 | `Ctrl+Shift+2` | Capture a region |
 | `Ctrl+Shift+5` | Record a region · press again to stop |
 | `Print Screen` | Capture a region · once you take the key from the Snipping Tool |
-| `Enter` | Copy the selection to the clipboard |
-| `Ctrl+S` | Save the selection |
+| `Enter` / `Ctrl+C` | Copy the selection to the clipboard **and close** (marks burned in if you drew Arrow/Square) |
+| `Ctrl+S` | Save the selection **and close** |
+| `Ctrl+A` | Select the whole monitor (full `window.innerWidth/Height` → then Arrow/Square → Copy) |
 | `E` | Open the selection in the editor |
 | `A` | Pin the selection: it floats on top of everything, where it was |
 | `T` | Copy the text inside the selection, read by Windows' own OCR |
 | `C` | Copy the colour under the cursor, the one the loupe is showing |
 | `G` / `V` | Record the selection as GIF / video |
-| `Ctrl+A` | Select the whole monitor |
 | `←↑→↓` | Move the selection · `Shift` for steps of 10 · `Alt` resizes |
-| `Esc` | Cancel |
+| `Esc` | Cancel draft/tool → selection → overlay |
+| `Ctrl+Z` | Undo last Arrow/Square (when toolbar is showing) |
+
+*In the overlay bar after dragging:* `Copy · Ctrl+C | Save · Ctrl+S | Arrow | Square | Undo | Colors | Edit | Pin | Text` — Arrow/Square are quick SVG marks (`0-1` normalized) burned via Rust before copy/save.
 
 In the editor: `space` plays, `I` and `O` mark the start and end of the trim, `C` crops the image,
 `←` `→` step through frames, `Ctrl+S` exports with whatever the panel has set, and `Esc` closes —
