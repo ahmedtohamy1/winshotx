@@ -468,38 +468,42 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
           return;
       }
       const key = e.key.toLowerCase();
+      const code = e.code;
       const ctrlOrCmd = e.ctrlKey || e.metaKey;
-      if (ctrlOrCmd && key === "z") {
+      // Helper: latin key, arabic char, and physical code. Covers both layouts.
+      const is = (latin: string, arabic: string, c: string) =>
+        key === latin || key === arabic || code === c;
+      if (ctrlOrCmd && is("z", "ئ", "KeyZ")) {
         e.preventDefault();
         if (borradorRef.current) setBorradorRapido(null);
         else if (marcasRef.current.length) setMarcasRapidas((prev) => prev.slice(0, -1));
         return;
       }
-      if (ctrlOrCmd && key === "c") {
+      if (ctrlOrCmd && is("c", "ؤ", "KeyC")) {
         e.preventDefault();
         void runStill("copy");
         return;
-      } else if (ctrlOrCmd && key === "s") {
+      } else if (ctrlOrCmd && is("s", "س", "KeyS")) {
         e.preventDefault();
         void runStill("save");
         return;
-      } else if (ctrlOrCmd && key === "a") {
+      } else if (ctrlOrCmd && is("a", "ش", "KeyA")) {
         e.preventDefault();
         const todo = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
         if (!alVuelo) setSelection(todo);
         else if (modo !== "still") void grabarRegion(todo, modo);
         else void capturarRegion(todo, "copy");
         return;
-      } else if (key === "e" && !ctrlOrCmd) {
+      } else if (is("e", "ث", "KeyE") && !ctrlOrCmd) {
         void runStill("edit");
-      } else if (key === "a" && !ctrlOrCmd) {
+      } else if (is("a", "ش", "KeyA") && !ctrlOrCmd) {
         // Anclar. `Ctrl+A` de aqui arriba es otra cosa (toda la pantalla), y no chocan:
         // la letra sola actua sobre el recorte y con Ctrl cambia lo que se recorta.
         void runStill("pin");
-      } else if (key === "t" && !ctrlOrCmd) {
+      } else if (is("t", "ج", "KeyT") && !ctrlOrCmd) {
         // El texto de la captura al portapapeles, leido por el motor de Windows.
         void runStill("text");
-      } else if (key === "c" && !ctrlOrCmd) {
+      } else if (is("c", "ؤ", "KeyC") && !ctrlOrCmd) {
         // El color que hay debajo del cursor. La lupa ya lo ensennaba y no habia forma de
         // llevarselo; asi el cuentagotas no es una herramienta mas, es una tecla.
         //
@@ -508,15 +512,15 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
         void copyColor(hexRef.current)
           .then(() => setColorCopiado(hexRef.current))
           .catch((err) => setError(String(err)));
-      } else if (key === "p" && !ctrlOrCmd) {
+      } else if (is("p", "ح", "KeyP") && !ctrlOrCmd) {
         difundir({ fullScreen: !pantallaRef.current });
-      } else if (key === "f" && !ctrlOrCmd) {
+      } else if (is("f", "ب", "KeyF") && !ctrlOrCmd) {
         difundir({ mode: "still" });
-      } else if (key === "g" && !ctrlOrCmd) {
+      } else if (is("g", "ل", "KeyG") && !ctrlOrCmd) {
         difundir({ mode: "gif" });
-      } else if (key === "v" && !ctrlOrCmd) {
+      } else if (is("v", "ر", "KeyV") && !ctrlOrCmd) {
         difundir({ mode: "video" });
-      } else if (key === "r" && !ctrlOrCmd) {
+      } else if (is("r", "ق", "KeyR") && !ctrlOrCmd) {
         // La misma zona otra vez, sin volver a arrastrar. Solo responde la pantalla donde
         // cayo aquella region: en las demas no hay nada que repetir, asi que no hacen nada
         // en vez de capturar algo que no es.
