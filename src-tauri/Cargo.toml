@@ -1,6 +1,6 @@
 [package]
 name = "winshotx"
-version = "0.1.24"
+version = "0.1.25"
 description = "Captura de pantalla y grabación GIF/MP4 local, ligera y open source"
 authors = ["munir"]
 license = "MIT"
@@ -37,10 +37,12 @@ qoi = "0.4"
 xcap = "0.9"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
+# Leer los codigos QR de una captura. Rust puro, MIT, y +33 KB en el .exe (rqrr eran +178).
+quircs = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-capture = "2"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Graphics_Dwm", "Win32_Globalization", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Threading", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation_Collections", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Graphics_Dwm", "Win32_Globalization", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Threading", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation_Collections", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_Media_MediaFoundation"] }
 clipboard-win = "5"
 
 # El binario tiene que caber en unos pocos MB: nada de simbolos ni unidades sueltas.
@@ -51,3 +53,8 @@ codegen-units = 1
 panic = "abort"
 strip = true
 incremental = false
+
+
+
+
+

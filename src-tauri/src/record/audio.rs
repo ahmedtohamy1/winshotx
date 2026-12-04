@@ -65,14 +65,38 @@ impl Formato {
 /// Un trozo de sonido tal y como lo entrega Windows, con el momento en que empieza.
 pub struct Trozo {
     pub datos: Vec<u8>,
+    /// La voz que acompanna a este trozo, **aparte y sin sumar**, del mismo largo que `datos`
+    /// y ya en el formato del maestro. `None` cuando no se graba el microfono, o cuando el
+    /// maestro ES el microfono (entonces la voz es `datos`).
+    ///
+    /// Va aparte porque el sonido del PC y la voz acaban en archivos distintos
+    /// (`record::pistas`): asi se puede bajar la musica sin bajar la voz al guardar. La vista
+    /// previa en vivo los suma con `mezcla`.
+    pub voz: Option<Vec<u8>>,
     /// Desde que empezo la grabacion, en cien nanosegundos.
     pub desde_el_inicio: i64,
+}
+
+impl Trozo {
+    /// Lo que suena: la voz encima del PC, sumadas y sin dar la vuelta en los topes. Es lo que
+    /// va al MP4 de vista previa, que lleva una sola pista.
+    pub fn mezcla(&self) -> Vec<u8> {
+        let Some(voz) = self.voz.as_deref() else {
+            return self.datos.clone();
+        };
+        let mut muestras = super::mezcla::como_flotantes(&self.datos);
+        super::mezcla::sumar(&mut muestras, &super::mezcla::como_flotantes(voz));
+        super::mezcla::como_bytes(&muestras)
+    }
 }
 
 /// La captura en marcha. Al soltarla se para el hilo y se cierra todo.
 pub struct Captura {
     parar: Arc<AtomicBool>,
     hilo: Option<std::thread::JoinHandle<()>>,
+    /// De donde se esta grabando, para saber a que archivo va cada cosa (`record::pistas`):
+    /// el maestro manda, y la voz puede acompannarlo sin sumarse.
+    pub fuentes: Fuentes,
     pub formato: Formato,
     pub trozos: Receiver<Trozo>,
 }
@@ -132,6 +156,7 @@ pub fn empezar(fuentes: Fuentes) -> Result<Captura> {
     Ok(Captura {
         parar,
         hilo: Some(hilo),
+        fuentes,
         formato,
         trozos: rx,
     })
@@ -226,19 +251,19 @@ fn capturar(
             unsafe { captura.ReleaseBuffer(instantes) }
                 .map_err(|e| AppError::Msg(format!("no se puede soltar el audio: {e}")))?;
 
-            // Y encima, la voz. `mezclar_encima` coge del microfono justo lo que dura
-            // este trozo; si el microfono va con retraso, lo que falte se queda en
-            // silencio y el sistema se sigue oyendo entero.
-            let trozo = match acompannante.as_mut() {
-                Some(mic) => mezclar_encima(trozo, formato, mic),
-                None => trozo,
-            };
+            // Y encima, la voz. `voz_del_trozo` coge del microfono justo lo que dura este
+            // trozo; si el microfono va con retraso, lo que falte se queda en silencio y el
+            // sistema se sigue oyendo entero.
+            let voz = acompannante
+                .as_mut()
+                .map(|mic| voz_del_trozo(trozo.len(), formato, mic));
 
             let desde_el_inicio = formato.duracion_de(escritos);
             escritos += trozo.len();
             if tx
                 .send(Trozo {
                     datos: trozo,
+                    voz,
                     desde_el_inicio,
                 })
                 .is_err()
@@ -265,23 +290,27 @@ struct Acompannante {
     pendiente: Vec<f32>,
 }
 
-/// Suma sobre el trozo del maestro lo que haya llegado del microfono.
+/// Lo que llega del microfono que corresponde a este trozo del maestro.
 ///
-/// El microfono se lee entero cada vez y se guarda en `pendiente`, ya convertido al
-/// formato del maestro. De ahi se gasta exactamente lo que dura este trozo: ni mas, para
-/// no adelantar la voz, ni menos, para no irla acumulando.
-fn mezclar_encima(trozo: Vec<u8>, formato: Formato, mic: &mut Acompannante) -> Vec<u8> {
+/// El microfono se lee entero cada vez y se guarda en `pendiente`, ya convertido al formato
+/// del maestro. De ahi se gasta exactamente lo que dura este trozo: ni mas, para no adelantar
+/// la voz, ni menos, para no irla acumulando. Lo que falte se queda en silencio, y el sistema
+/// se sigue oyendo entero.
+///
+/// Devuelve bytes en el formato del maestro, sin sumar: la suma la hace quien lo necesite
+/// (`Trozo::mezcla` para la vista previa, y los archivos por separado al exportar).
+fn voz_del_trozo(largo: usize, formato: Formato, mic: &mut Acompannante) -> Vec<u8> {
     if let Some(nuevas) = unsafe { leer_todo(&mic.captura, mic.formato) } {
         mic.pendiente
             .extend(super::mezcla::adaptar(&nuevas, mic.formato, formato));
     }
-    let mut muestras = super::mezcla::como_flotantes(&trozo);
-    let cuantas = muestras.len().min(mic.pendiente.len());
-    if cuantas == 0 {
-        return trozo;
+    // El trozo son bytes de coma flotante de 32 bits: cuatro por muestra.
+    let cuantas = (largo / std::mem::size_of::<f32>()).min(mic.pendiente.len());
+    let mut muestras = vec![0.0f32; largo / std::mem::size_of::<f32>()];
+    if cuantas > 0 {
+        muestras[..cuantas].copy_from_slice(&mic.pendiente[..cuantas]);
+        mic.pendiente.drain(..cuantas);
     }
-    super::mezcla::sumar(&mut muestras, &mic.pendiente[..cuantas]);
-    mic.pendiente.drain(..cuantas);
     super::mezcla::como_bytes(&muestras)
 }
 
@@ -530,9 +559,10 @@ mod tests {
 
     /// Los dos a la vez, que es el caso de un tutorial narrado.
     ///
-    /// Comprueba lo unico que aqui puede salir mal de verdad: que el trozo mezclado sigue
-    /// midiendo lo que medía. Si la mezcla alargara o acortara los trozos, el sonido se
-    /// iria desplazando poco a poco y a los dos minutos ya no cuadraria con la imagen.
+    /// Comprueba lo unico que aqui puede salir mal de verdad: que el trozo del maestro sigue
+    /// midiendo lo que medía, y que la voz que lo acompanna mide exactamente lo mismo. Si la
+    /// voz llegara mas corta o mas larga, las dos pistas se irian desplazando poco a poco y a
+    /// los dos minutos ya no cuadrarian con la imagen ni entre ellas.
     #[test]
     #[ignore]
     fn el_sistema_y_el_microfono_a_la_vez_no_cambian_la_duracion() {
@@ -546,21 +576,29 @@ mod tests {
 
         let mut bytes = 0usize;
         let mut ultimo_inicio = 0i64;
+        let mut con_voz = 0usize;
         while let Ok(trozo) = captura.trozos.try_recv() {
             // Cada trozo empieza justo donde acababa el anterior: la marca de tiempo se
-            // calcula contando bytes, así que si la mezcla cambiara el tamaño, aquí se
-            // vería un salto.
+            // calcula contando bytes, así que si algo cambiara el tamaño, aquí se vería un
+            // salto.
             assert_eq!(
                 trozo.desde_el_inicio,
                 formato.duracion_de(bytes),
-                "el trozo mezclado no empieza donde acababa el anterior"
+                "el trozo no empieza donde acababa el anterior"
             );
             assert!(trozo.desde_el_inicio >= ultimo_inicio, "el tiempo va hacia atrás");
             ultimo_inicio = trozo.desde_el_inicio;
             bytes += trozo.datos.len();
+            if let Some(voz) = trozo.voz.as_deref() {
+                // Del mismo largo que el maestro, o las dos pistas se desalinean.
+                assert_eq!(voz.len(), trozo.datos.len(), "la voz no mide lo que el trozo");
+                // Y la mezcla para la vista previa, tambien del mismo largo.
+                assert_eq!(trozo.mezcla().len(), trozo.datos.len(), "la mezcla cambia de largo");
+                con_voz += 1;
+            }
         }
         captura.parar();
-        println!("{bytes} bytes mezclados, {:.2} s", bytes as f64 / (48_000.0 * 8.0));
+        println!("{bytes} bytes, {con_voz} trozos con voz, {:.2} s", bytes as f64 / (48_000.0 * 8.0));
         assert!(bytes > 0, "no ha llegado sonido de ninguna de las dos fuentes");
     }
 

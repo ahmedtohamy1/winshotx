@@ -28,6 +28,8 @@ const AJUSTES: Settings = {
   highlightKeys: false,
   fps: 30,
   playSound: true,
+  sonidoAlEmpezar: true,
+  marcoAlGrabar: true,
   showMagnifier: true,
   startWithWindows: false,
   captureDelaySeconds: 0,
@@ -139,3 +141,4 @@ describe("lo que ensenna de la maquina, en «La app»", () => {
     expect(screen.getByText(/^Versión \d+\.\d+\.\d+$/)).toBeInTheDocument();
   });
 });
+

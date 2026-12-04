@@ -24,6 +24,11 @@ const GRABACION: SessionInfo = {
   cursorBaked: false,
   format: "video",
   mp4Path: null,
+  sonidoPc: null,
+  microfono: null,
+  picoPc: null,
+  picoMicrofono: null,
+  subidaPc: null,
 };
 
 function pintar(session: Partial<SessionInfo> = {}, recorte: Recorte | null = null) {
@@ -202,3 +207,4 @@ describe("el zoom que se acerca a los clics", () => {
     expect(loExportado().zoom).toBe(2);
   });
 });
+

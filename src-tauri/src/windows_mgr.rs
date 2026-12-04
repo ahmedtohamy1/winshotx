@@ -390,6 +390,10 @@ pub fn open_recorder(app: &AppHandle, region: Rect) -> Result<()> {
         .inner_size(360.0, 52.0)
         .build()?;
     crate::platform::window_style::rounded_corners(&window);
+    // La barra no sale grabada: quien esta delante la sigue viendo y pulsando, y en el video
+    // sale lo que hay detras. Antes acababa dentro de cualquier grabacion de pantalla entera.
+    // Y lo que se pulse en ella tampoco es del tutorial: ver `punto_fuera_del_video`.
+    crate::platform::window_style::fuera_de_la_captura(&window, true);
 
     colocar_barra(&window, region);
     window.show()?;

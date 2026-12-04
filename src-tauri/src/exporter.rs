@@ -60,8 +60,36 @@ pub struct ExportRequest {
     /// El alto del puntero dibujado, en pixeles del fotograma. Cero es no dibujarlo.
     #[serde(default)]
     pub cursor: f32,
+    /// Quitarle al puntero los temblores de la mano. Lo de siempre, sin elegir nada.
+    #[serde(default)]
+    pub smooth: bool,
+    /// Esconder el puntero cuando lleva un rato quieto.
+    #[serde(default)]
+    pub hide_idle: bool,
+    /// Cuanto suavizar, si se eligio: `null` deja mandar a `smooth`.
+    #[serde(default)]
+    pub smoothing: Option<crate::contrato::Suavizado>,
+    /// Esconder el puntero mientras se escribe.
+    #[serde(default)]
+    pub hide_while_typing: bool,
+    /// Una onda en cada clic, ademas del aro.
+    #[serde(default)]
+    pub ripple: bool,
+    /// La estela del puntero al moverse, de 0 a 1. Cero es apagada.
+    #[serde(default)]
+    pub trail: f32,
+    /// El sonido de cada clic, mezclado en el audio. `null` es sin sonido de clic.
+    #[serde(default)]
+    pub click_sound: Option<crate::contrato::ClicElegido>,
+    /// El volumen de ese sonido, de 0 a 1.
+    #[serde(default = "volumen_de_clic")]
+    pub click_volume: f32,
     pub destination: Option<String>,
     pub copy_to_clipboard: bool,
+}
+
+fn volumen_de_clic() -> f32 {
+    0.7
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -333,30 +361,36 @@ pub fn export(app: &AppHandle, request: ExportRequest) -> Result<ExportResult> {
 /// del recorte.
 /// Lo que hay que saber para dibujar el estudio sobre un fotograma concreto.
 ///
-/// Lleva la cache de pastillas dentro porque dibujar el texto de un atajo con GDI cuesta, y
-/// a treinta fotogramas por segundo el mismo atajo se dibuja una y otra vez.
+/// Lleva las caches dentro porque dibujar el texto de un atajo con GDI y escalar el puntero
+/// cuesta, y a treinta fotogramas por segundo el mismo atajo se dibuja una y otra vez.
 struct Estudio<'a> {
-    clics: &'a [zoom::Clic],
-    teclas: &'a [crate::record::teclas::Atajo],
-    rastro: &'a [(u64, i32, i32)],
+    fuente: estudio::Fuente<'a>,
+    /// Los punteros leidos, ya cargados del disco. Vive aqui para que `fuente` pueda prestarlos.
+    punteros: Vec<estudio::PunteroCargado>,
+    /// Los instantes en que el raton cambio de sitio, y los punteros de la sesion ya con sus
+    /// imagenes cargadas: lo que no cambia entre fotograma y fotograma se calcula una vez.
+    movimientos: Vec<u64>,
     origen: (u32, u32),
     ajustes: estudio::Ajustes,
     ms: u64,
-    pastillas: crate::record::pastilla::Cache,
+    caches: estudio::Caches,
 }
 
 impl Estudio<'_> {
     fn pintar(&mut self, imagen: &mut image::RgbaImage, recortes: &[Recorte]) {
+        let fuente = estudio::Fuente {
+            punteros: &self.punteros,
+            movimientos: &self.movimientos,
+            ..self.fuente
+        };
         estudio::pintar(
             imagen,
             self.ms,
-            self.clics,
-            self.teclas,
-            self.rastro,
+            &fuente,
             self.origen,
             recortes,
             &self.ajustes,
-            &mut self.pastillas,
+            &mut self.caches,
         );
     }
 }
@@ -366,18 +400,48 @@ fn estudio_de<'a>(session: &'a SessionData, request: &ExportRequest) -> Option<E
         clics: request.clicks,
         teclas: request.keys,
         cursor: request.cursor,
+        suave: request.smooth,
+        esconder: request.hide_idle,
+        suavizado: request.smoothing,
+        esconder_al_escribir: request.hide_while_typing,
+        onda: request.ripple,
+        estela: request.trail,
     };
     if !ajustes.hay_algo() {
         return None;
     }
+    // Los punteros que se leyeron al grabar, cargados una vez por exportacion. Uno que no se
+    // pueda leer se queda fuera y se dibuja la forma en su lugar.
+    let punteros = session
+        .punteros
+        .iter()
+        .filter_map(|p| {
+            let imagen = image::open(&p.archivo).ok()?.to_rgba8();
+            Some(estudio::PunteroCargado {
+                id: p.id,
+                caliente: p.caliente,
+                imagen,
+            })
+        })
+        .collect();
+    let movimientos = estudio::movimientos(&session.cursor);
     Some(Estudio {
-        clics: &session.clics,
-        teclas: &session.teclas,
-        rastro: &session.cursor,
+        fuente: estudio::Fuente {
+            clics: &session.clics,
+            atajos: &session.teclas,
+            rastro: &session.cursor,
+            formas: &session.formas,
+            punteros: &[],
+            cambios_puntero: &session.cambios_puntero,
+            movimientos: &[],
+            escritura: &session.escritura,
+        },
+        punteros,
+        movimientos,
         origen: (session.width.max(1), session.height.max(1)),
         ajustes,
         ms: 0,
-        pastillas: crate::record::pastilla::Cache::default(),
+        caches: estudio::Caches::default(),
     })
 }
 
@@ -584,8 +648,16 @@ where
             fps: request.fps.max(1),
             quality: request.quality,
         },
-        // El interruptor del editor manda: alguien puede querer el vídeo mudo.
-        request.audio.then(|| pista_de_audio(session, indices)).flatten(),
+        // El interruptor del editor manda: alguien puede querer el vídeo mudo. El sonido de
+        // los clics se mezcla aqui, sobre la pista ya montada, porque se decide al exportar.
+        request
+            .audio
+            .then(|| {
+                let mut pista = pista_de_audio(session, indices);
+                mezclar_los_clics(&mut pista, session, indices, request);
+                pista
+            })
+            .flatten(),
         |stage, done, total| emit(stage, done, total),
     )
 }
@@ -608,13 +680,54 @@ fn pista_de_audio(session: &SessionData, indices: &[usize]) -> Option<mp4::Pista
         return None;
     }
 
-    let mut archivo = std::fs::File::open(session.audio_path()).ok()?;
-    archivo.seek(SeekFrom::Start(inicio)).ok()?;
-    let mut datos = vec![0u8; largo as usize];
-    // Lo que haya: si la grabacion acabo antes de lo que dicen los fotogramas, se exporta
-    // el sonido que exista en vez de fallar por unos milisegundos de menos.
-    let leidos = leer_lo_que_haya(&mut archivo, &mut datos);
-    datos.truncate(leidos);
+    // S11 (pistas): si la grabacion trae las pistas separadas, se suman aqui, al guardar, y
+    // cada una con su volumen: es lo que permite bajar la musica sin bajar la voz. Las de
+    // antes (y la repeticion instantanea) traen todo en `audio.pcm` y se leen igual que
+    // siempre.
+    let mut datos = match record::pistas::de_la_sesion(session).as_slice() {
+        [] => Vec::new(),
+        archivos => {
+            let mut sumados: Vec<u8> = Vec::new();
+            for archivo in archivos {
+                let volumen = match archivo.que {
+                    record::pistas::QueSuena::Pc => session.pistas.as_ref()
+                        .and_then(|p| p.volumen_sistema)
+                        .unwrap_or(1.0),
+                    record::pistas::QueSuena::Microfono => session.pistas.as_ref()
+                        .and_then(|p| p.volumen_microfono)
+                        .unwrap_or(1.0),
+                    record::pistas::QueSuena::Todo => 1.0,
+                };
+                let mut suyo = std::fs::File::open(&archivo.ruta).ok()?;
+                suyo.seek(SeekFrom::Start(archivo.desde_byte + inicio)).ok()?;
+                let mut trozo = vec![0u8; largo as usize];
+                let leidos = leer_lo_que_haya(&mut suyo, &mut trozo);
+                trozo.truncate(leidos);
+                if trozo.is_empty() {
+                    continue;
+                }
+                if sumados.is_empty() {
+                    // La primera se escala sola: `sumar_pcm16` mezcla base y encima.
+                    let mut solo = vec![0u8; trozo.len()];
+                    record::pistas::sumar_pcm16(&mut solo, &trozo, 0.0, volumen);
+                    sumados = solo;
+                } else {
+                    record::pistas::sumar_pcm16(&mut sumados, &trozo, 1.0, volumen);
+                }
+            }
+            sumados
+        }
+    };
+    if datos.is_empty() {
+        // Una sesion sin pistas conocidas: el archivo en crudo de siempre.
+        let mut archivo = std::fs::File::open(session.audio_path()).ok()?;
+        archivo.seek(SeekFrom::Start(inicio)).ok()?;
+        datos = vec![0u8; largo as usize];
+        // Lo que haya: si la grabacion acabo antes de lo que dicen los fotogramas, se exporta
+        // el sonido que exista en vez de fallar por unos milisegundos de menos.
+        let leidos = leer_lo_que_haya(&mut archivo, &mut datos);
+        datos.truncate(leidos);
+    }
     if datos.is_empty() {
         return None;
     }
@@ -623,6 +736,86 @@ fn pista_de_audio(session: &SessionData, indices: &[usize]) -> Option<mp4::Pista
         sample_rate: info.sample_rate,
         datos,
     })
+}
+
+/// Mezcla el sonido de los clics sobre la pista ya montada.
+///
+/// Suena donde suena la imagen: el clic que ocurre en el tramo exportado suena en su
+/// milisegundo, y uno que cae fuera del recorte no suena. Si la grabacion no traia sonido y se
+/// pidio el de los clics, la pista se crea: quien lo enciende quiere oirlo.
+///
+/// Se hace aqui y no al grabar porque se decide al exportar, como todo lo demas del estudio:
+/// cambiar de sonido o apagarlo no obliga a volver a grabar.
+fn mezclar_los_clics(
+    pista: &mut Option<mp4::Pista>,
+    session: &SessionData,
+    indices: &[usize],
+    request: &ExportRequest,
+) {
+    let Some(elegido) = request.click_sound.as_ref() else {
+        return;
+    };
+    if session.clics.is_empty() {
+        return;
+    }
+    let (Some(primero), Some(ultimo)) = (
+        session.frames.get(*indices.first().unwrap_or(&0)),
+        session.frames.get(*indices.last().unwrap_or(&0)),
+    ) else {
+        return;
+    };
+    let (desde, hasta) = (
+        primero.timestamp_ms,
+        ultimo.timestamp_ms + u64::from(ultimo.duration_ms),
+    );
+    // Sin pista, se inventa una del largo justo y en silencio.
+    let (canales, frecuencia) = match pista.as_ref() {
+        Some(p) => (p.channels.max(1), p.sample_rate.max(8_000)),
+        None => (2, crate::encode::clic::FRECUENCIA),
+    };
+    let clic = crate::encode::clic::sonido(Some(elegido), frecuencia);
+    let volumen = request.click_volume.clamp(0.0, 1.0) * crate::encode::clic::PICO;
+    if clic.is_empty() || volumen <= 0.0 {
+        return;
+    }
+    let bloque = usize::from(canales) * 2;
+    let por_instante = frecuencia as u64;
+    let bytes_por_ms = por_instante * bloque as u64 / 1000;
+
+    let sumar_en = |datos: &mut Vec<u8>, ms: u64| {
+        let inicio = (ms.saturating_sub(desde) * bytes_por_ms) as usize;
+        for (k, muestra) in clic.iter().enumerate() {
+            let byte = inicio + k * bloque;
+            if byte + bloque > datos.len() {
+                break;
+            }
+            for canal in 0..usize::from(canales) {
+                let en = byte + canal * 2;
+                let actual = i16::from_le_bytes([datos[en], datos[en + 1]]);
+                let suma = f32::from(actual) + muestra * volumen * 32_767.0;
+                let recortado = suma.round().clamp(-32_768.0, 32_767.0) as i16;
+                datos[en..en + 2].copy_from_slice(&recortado.to_le_bytes());
+            }
+        }
+    };
+
+    let mut datos = match pista.as_ref() {
+        Some(p) => p.datos.clone(),
+        None => vec![0u8; ((hasta - desde) * bytes_por_ms) as usize],
+    };
+    for c in session
+        .clics
+        .iter()
+        .filter(|c| c.ms >= desde && c.ms < hasta)
+    {
+        sumar_en(&mut datos, c.ms);
+    }
+    *pista = Some(mp4::Pista {
+        channels: canales,
+        sample_rate: frecuencia,
+        datos,
+    });
+    let _ = (bloque, por_instante);
 }
 
 fn leer_lo_que_haya(archivo: &mut std::fs::File, destino: &mut [u8]) -> usize {
@@ -694,6 +887,11 @@ mod tests {
             teclas: Vec::new(),
             cursor: Vec::new(),
             cursor_capturado: false,
+            formas: Vec::new(),
+            punteros: Vec::new(),
+            cambios_puntero: Vec::new(),
+            escritura: Vec::new(),
+            pistas: None,
             frames,
         }
     }
@@ -948,6 +1146,11 @@ mod la_camara_del_exportador {
             teclas: Vec::new(),
             cursor: Vec::new(),
             cursor_capturado: false,
+            formas: Vec::new(),
+            punteros: Vec::new(),
+            cambios_puntero: Vec::new(),
+            escritura: Vec::new(),
+            pistas: None,
             frames: Vec::new(),
         }
     }
@@ -974,6 +1177,14 @@ mod la_camara_del_exportador {
             clicks: false,
             keys: false,
             cursor: 0.0,
+            smooth: false,
+            hide_idle: false,
+            smoothing: None,
+            hide_while_typing: false,
+            ripple: false,
+            trail: 0.0,
+            click_sound: None,
+            click_volume: 0.7,
             destination: None,
             copy_to_clipboard: false,
         }
@@ -1113,3 +1324,6 @@ mod la_camara_del_exportador {
         assert_eq!(w, 100);
     }
 }
+
+
+

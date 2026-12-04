@@ -503,6 +503,10 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
       } else if (is("t", "ج", "KeyT") && !ctrlOrCmd) {
         // El texto de la captura al portapapeles, leido por el motor de Windows.
         void runStill("text");
+      } else if (is("q", "ض", "KeyQ") && !ctrlOrCmd) {
+        // Lo que diga el codigo QR que haya en la captura. Sirve para el enlace de una
+        // presentacion o la wifi de un cartel sin sacar el movil.
+        void runStill("qr");
       } else if (is("c", "ؤ", "KeyC") && !ctrlOrCmd) {
         // El color que hay debajo del cursor. La lupa ya lo ensennaba y no habia forma de
         // llevarselo; asi el cuentagotas no es una herramienta mas, es una tecla.
@@ -903,6 +907,7 @@ export function SelectionCanvas({ monitorId }: { monitorId: number }) {
             onEdit={() => void runStill("edit")}
             onPin={() => void runStill("pin")}
             onText={() => void runStill("text")}
+        onQr={() => void runStill("qr")}
             onRecord={() => {
               if (selection && modo !== "still") void grabarRegion(selection, modo);
             }}
@@ -1030,3 +1035,4 @@ function MarcaRapida({ anotacion: a }: { anotacion: Anotacion }) {
   }
   return null;
 }
+

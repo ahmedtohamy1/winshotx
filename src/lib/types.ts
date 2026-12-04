@@ -58,7 +58,7 @@ export interface OverlayPayload {
   lastRegion: Rect | null;
 }
 
-export type StillAction = "copy" | "save" | "edit" | "pin" | "text";
+export type StillAction = "copy" | "save" | "edit" | "pin" | "text" | "qr";
 
 export interface StillResult {
   path: string | null;
@@ -99,6 +99,15 @@ export interface SessionInfo {
   format: SessionFormat;
   /** MP4 escrito en streaming durante la grabacion, si lo hubo. */
   mp4Path: string | null;
+  /** Ruta del WAV con el sonido del PC, si la grabación lo trae aparte de la voz. */
+  sonidoPc: string | null;
+  /** Y la de la voz. */
+  microfono: string | null;
+  /** Lo más alto que sonó cada pista, de 0 a 1. Sin dato (sesiones de antes), `null`. */
+  picoPc: number | null;
+  picoMicrofono: number | null;
+  /** Cuántos dB se subió el PC al grabar porque llegó casi mudo. */
+  subidaPc: number | null;
 }
 
 export interface FrameMeta {
@@ -151,6 +160,22 @@ export interface ExportRequest {
   keys: boolean;
   /** Alto del puntero dibujado, en píxeles. 0 deja el que capturó Windows. */
   cursor: number;
+  /** Quitarle al puntero los temblores de la mano. */
+  smooth: boolean;
+  /** Esconder el puntero cuando lleva un rato quieto. */
+  hideIdle: boolean;
+  /** Cuánto suavizar. `null` deja mandar a `smooth`. */
+  smoothing: Suavizado | null;
+  /** Esconder el puntero mientras se escribe. */
+  hideWhileTyping: boolean;
+  /** Una onda en cada clic, además del aro. */
+  ripple: boolean;
+  /** La estela del puntero al moverse, de 0 a 1. */
+  trail: number;
+  /** El sonido de cada clic, o `null` para no poner ninguno. */
+  clickSound: ClicElegido | null;
+  /** El volumen de ese sonido, de 0 a 1. */
+  clickVolume: number;
   /** null = carpeta por defecto de los ajustes. */
   destination: string | null;
   copyToClipboard: boolean;
@@ -158,6 +183,7 @@ export interface ExportRequest {
 
 import type { Anotacion } from "./anotaciones";
 import type { Recorte } from "./recorte";
+import type { ClicElegido, Suavizado } from "./contrato";
 
 /** Los fondos del marco. Unos pocos elegidos, no una rueda de color entera. */
 export type Background = "blanco" | "negro" | "gris" | "atardecer" | "menta";
@@ -197,6 +223,10 @@ export interface Settings {
   highlightKeys: boolean;
   fps: number;
   playSound: boolean;
+  /** La marimba al empezar a grabar: suena y acaba antes de capturar sonido. */
+  sonidoAlEmpezar: boolean;
+  /** El marco alrededor de lo que se graba, para saber siempre qué zona es. */
+  marcoAlGrabar: boolean;
   showMagnifier: boolean;
   startWithWindows: boolean;
   /** Segundos de espera antes de congelar la pantalla. 0 es sin espera. */

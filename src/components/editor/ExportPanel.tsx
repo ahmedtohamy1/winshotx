@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Clipboard, Cpu, FolderOpen, Link2, Save, Sparkles, Unlink2, Zap } from "lucide-react";
-import { exportMedia, pickDirectory, revealInExplorer } from "../../lib/ipc";
+import { elegirSonidoDeClic, exportMedia, importarSonidoDeClic, pickDirectory, revealInExplorer } from "../../lib/ipc";
 import { formatBytes } from "../../lib/format";
 import {
   EVENTS,
@@ -17,6 +17,7 @@ import { Toggle } from "../ui/Toggle";
 import { useT } from "../../lib/i18n";
 import { medida as medidaDelRecorte, type Recorte } from "../../lib/recorte";
 import type { Anotacion } from "../../lib/anotaciones";
+import { CLICS_DE_SERIE, mismoClic, type ClicElegido } from "../../lib/contrato";
 
 /**
  * Los fondos del marco, con el color con el que se pintan en el propio botón.
@@ -106,6 +107,19 @@ export function ExportPanel({
    * quien use uno personalizado verá otro en el vídeo. Por eso no se enciende solo.
    */
   const [cursor, setCursor] = useState(0);
+  /** Quitarle al puntero los temblores de la mano. */
+  const [suave, setSuave] = useState(false);
+  /** Esconder el puntero cuando lleva un rato quieto. */
+  const [esconder, setEsconder] = useState(false);
+  /** Y mientras se escribe. */
+  const [esconderAlEscribir, setEsconderAlEscribir] = useState(true);
+  /** Una onda en cada clic, ademas del aro. */
+  const [onda, setOnda] = useState(false);
+  /** La estela del puntero al moverse, de 0 a 1. */
+  const [estela, setEstela] = useState(0);
+  /** El sonido de cada clic, si se quiere. */
+  const [clic, setClic] = useState<ClicElegido | null>(null);
+  const [volumenClic, setVolumenClic] = useState(0.7);
   /** Aire alrededor de la captura. Cero significa sin marco, que es lo de siempre. */
   const [margen, setMargen] = useState(0);
   const [fondo, setFondo] = useState<Background>("blanco");
@@ -196,6 +210,14 @@ export function ExportPanel({
         clicks: !esUnaFoto(format) && aros,
         keys: !esUnaFoto(format) && teclas,
         cursor: esUnaFoto(format) ? 0 : cursor,
+      smooth: suave,
+      hideIdle: esconder,
+      smoothing: null,
+      hideWhileTyping: esconderAlEscribir,
+      ripple: onda,
+      trail: estela,
+      clickSound: clic,
+      clickVolume: volumenClic,
         loop,
         margin: margen,
         background: fondo,
@@ -360,9 +382,101 @@ export function ExportPanel({
             // contraseña tecleada mientras se grababa acabe dentro del vídeo.
             hint={t("solo con Ctrl, Alt o Win: lo que escribes no sale")}
           />
+          <Toggle
+            checked={suave}
+            onChange={setSuave}
+            label={t("Puntero suave")}
+            hint={t("le quita el temblor de la mano")}
+          />
+          <Toggle
+            checked={esconder}
+            onChange={setEsconder}
+            label={t("Esconder el puntero quieto")}
+            hint={t("vuelve en cuanto se mueve o se pulsa")}
+          />
+          <Toggle
+            checked={esconderAlEscribir}
+            onChange={setEsconderAlEscribir}
+            label={t("Esconderlo mientras escribes")}
+            hint={t("usar el ratón lo enseña otra vez")}
+          />
+          <Toggle
+            checked={onda}
+            onChange={setOnda}
+            label={t("Onda en cada clic")}
+            hint={t("sale del aro y se abre, además del aro")}
+          />
+          <Slider
+            label={t("Estela del puntero")}
+            hint={estela <= 0 ? t("sin estela") : `${Math.round(estela * 100)} %`}
+            min={0}
+            max={1}
+            step={0.1}
+            value={estela}
+            onChange={setEstela}
+          />
           <p className="text-[11px] leading-snug text-neutral-500">
             {t("Todo esto se dibuja al exportar, así que se puede cambiar sin volver a grabar.")}
           </p>
+        </div>
+      )}
+
+      {/* El sonido de los clics se mezcla al exportar, así que se decide aquí y no al grabar:
+          cambiarlo no obliga a volver a grabar nada. */}
+      {!esUnaFoto(format) && session.hasClicks && (
+        <div className="space-y-2 border-t border-white/8 pt-3">
+          <Toggle
+            checked={clic !== null}
+            onChange={(v) => setClic(v ? { tipo: "suave" } : null)}
+            label={t("Sonido en cada clic")}
+          />
+          {clic !== null && (
+            <>
+              <div className="flex gap-1.5">
+                {CLICS_DE_SERIE.map((c) => (
+                  <button
+                    key={c.valor.tipo}
+                    type="button"
+                    onClick={() => setClic(c.valor)}
+                    aria-pressed={mismoClic(clic, c.valor)}
+                    className={`rounded-md px-2 py-1 text-[11px] transition-colors ${
+                      mismoClic(clic, c.valor)
+                        ? "bg-white/15 text-white"
+                        : "bg-white/5 text-neutral-400 hover:bg-white/10"
+                    }`}
+                  >
+                    {t(c.nombre)}
+                  </button>
+                ))}
+                {clic.tipo === "propio" && (
+                  <span className="rounded-md bg-white/15 px-2 py-1 text-[11px] text-white">
+                    {t("El tuyo")}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void elegirSonidoDeClic()
+                    .then((ruta) => ruta && importarSonidoDeClic(ruta))
+                    .then((ruta) => ruta && setClic({ tipo: "propio", ruta }))
+                    .catch((err) => setError(String(err)));
+                }}
+                className="text-[11px] text-neutral-400 underline underline-offset-2 hover:text-white"
+              >
+                {t("Usar un sonido mío…")}
+              </button>
+              <Slider
+                label={t("Volumen del clic")}
+                hint={`${Math.round(volumenClic * 100)} %`}
+                min={0}
+                max={1}
+                step={0.05}
+                value={volumenClic}
+                onChange={setVolumenClic}
+              />
+            </>
+          )}
         </div>
       )}
 
@@ -515,3 +629,4 @@ export function ExportPanel({
     </aside>
   );
 }
+

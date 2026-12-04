@@ -10,10 +10,17 @@ use crate::capture::Rect;
 use crate::error::{AppError, Result};
 
 #[cfg(windows)]
+pub mod anotador;
+#[cfg(windows)]
 pub mod audio;
 pub mod delta;
+#[cfg(windows)]
+pub mod eco;
 pub mod mezcla;
 pub mod pastilla;
+pub mod pistas;
+#[cfg(windows)]
+pub mod punteros;
 pub mod raton;
 pub mod realce;
 pub mod teclas;
@@ -123,10 +130,69 @@ pub struct SessionData {
     /// DOS punteros en el video, y eso parece un fallo del programa.
     #[serde(default)]
     pub cursor_capturado: bool,
+    /// La forma del puntero cada vez que cambio (0 flecha, 1 barra de texto, 2 manita).
+    ///
+    /// Se guarda como numero y no como enum para que una sesion con una forma desconocida
+    /// siga abriendose: lo que no se entiende se dibuja como flecha. Ver `encode::cursor`.
+    #[serde(default)]
+    pub formas: Vec<(u64, u8)>,
+    /// Las imagenes de verdad de los punteros que hubo, en el orden en que aparecieron,
+    /// como nombre de archivo dentro de la carpeta de la sesion.
+    ///
+    /// Al grabar se lee de Windows el cursor que hay puesto, una vez por cursor distinto, y
+    /// se guarda como PNG. Al exportar se escala al tamanno que se pida y se pega por su
+    /// punto caliente: asi sale el puntero de cada uno, y grande sin pixelarse.
+    #[serde(default)]
+    pub punteros: Vec<crate::contrato::PunteroGuardado>,
+    /// Cual de esas imagenes estaba puesta y desde cuando. `None` es una que no se pudo leer.
+    #[serde(default)]
+    pub cambios_puntero: Vec<(u64, Option<u32>)>,
+    /// Los ratos en los que se escribio, para esconder el puntero mientras tanto.
+    ///
+    /// Solo el rato, nunca las teclas: ver `contrato::TramoEscritura`.
+    #[serde(default)]
+    pub escritura: Vec<crate::contrato::TramoEscritura>,
+    /// Las pistas de sonido, si la grabacion las trae separadas (`pistas`). Las de antes no
+    /// lo traen y su sonido es `audio.pcm` entera.
+    #[serde(default)]
+    pub pistas: Option<crate::contrato::PistasGrabadas>,
     pub frames: Vec<FrameEntry>,
 }
 
 impl SessionData {
+    /// Una sesion vacia para las pruebas de los modulos que solo miran un campo: los datos
+    /// que no importan vienen a cero.
+    #[cfg(test)]
+    pub fn de_prueba() -> Self {
+        Self {
+            id: "test".into(),
+            dir: PathBuf::from("."),
+            region: Rect {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
+            },
+            fps: 30,
+            format: "video".into(),
+            has_audio: false,
+            width: 2,
+            height: 2,
+            mp4_path: None,
+            audio: None,
+            clics: Vec::new(),
+            teclas: Vec::new(),
+            cursor: Vec::new(),
+            cursor_capturado: false,
+            formas: Vec::new(),
+            punteros: Vec::new(),
+            cambios_puntero: Vec::new(),
+            escritura: Vec::new(),
+            pistas: None,
+            frames: Vec::new(),
+        }
+    }
+
     pub fn cache_path(&self) -> PathBuf {
         self.dir.join("frames.bin")
     }
@@ -562,6 +628,11 @@ mod tests {
             teclas: Vec::new(),
             cursor: Vec::new(),
             cursor_capturado: false,
+            formas: Vec::new(),
+            punteros: Vec::new(),
+            cambios_puntero: Vec::new(),
+            escritura: Vec::new(),
+            pistas: None,
             frames,
         }
     }

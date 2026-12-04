@@ -60,10 +60,33 @@ pub struct SessionInfo {
     pub cursor_baked: bool,
     pub format: String,
     pub mp4_path: Option<String>,
+    /// La ruta del WAV con el sonido del PC, si la grabacion lo trae aparte. Con esto el
+    /// editor ensenna su mando y lo pone a sonar en la vista previa.
+    pub sonido_pc: Option<String>,
+    /// Y la del microfono.
+    pub microfono: Option<String>,
+    /// Lo mas alto que sono cada pista, de 0 (nada) a 1 (el tope). El editor avisa con esto
+    /// de una pista muda o casi muda. Sin dato (sesiones de antes), `None` y no avisa.
+    pub pico_pc: Option<f32>,
+    pub pico_microfono: Option<f32>,
+    /// Cuantos decibelios se subio el sonido del PC al grabar porque llego casi mudo, para
+    /// que el editor lo diga. Sin subir, `None`.
+    pub subida_pc: Option<f32>,
 }
 
 impl From<&SessionData> for SessionInfo {
     fn from(data: &SessionData) -> Self {
+        let (sonido_pc, microfono) = record::pistas::rutas(data);
+        // Solo de las pistas que existen: un pico sin su archivo no avisaria de nada util.
+        let nivel = |ruta: &Option<String>, pico: Option<u16>| {
+            ruta.as_ref()
+                .and(pico)
+                .map(|p| (f32::from(p) / f32::from(i16::MAX)).min(1.0))
+        };
+        let pistas = data.pistas.clone().unwrap_or_default();
+        let pico_pc = nivel(&sonido_pc, pistas.pico_sistema);
+        let pico_microfono = nivel(&microfono, pistas.pico_microfono);
+        let subida_pc = sonido_pc.as_ref().and(pistas.subida_sistema);
         Self {
             id: data.id.clone(),
             region: data.region,
@@ -79,6 +102,11 @@ impl From<&SessionData> for SessionInfo {
                 .as_ref()
                 .filter(|p| p.exists())
                 .map(|p| p.to_string_lossy().to_string()),
+            sonido_pc,
+            microfono,
+            pico_pc,
+            pico_microfono,
+            subida_pc,
         }
     }
 }
@@ -159,6 +187,11 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
         teclas: Vec::new(),
         cursor: Vec::new(),
         cursor_capturado: options.capture_cursor,
+        formas: Vec::new(),
+        punteros: Vec::new(),
+        cambios_puntero: Vec::new(),
+        escritura: Vec::new(),
+        pistas: None,
         frames: Vec::new(),
     };
 
@@ -170,6 +203,32 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
         sistema: options.audio,
         microfono: options.microphone,
     };
+    // La marimba de empezar, ANTES de abrir nada que la pueda grabar: el sonido del sistema se
+    // graba de lo que sale por los altavoces, y el micro la oye. Si se graba sonido, esto
+    // espera a que acabe.
+    let state_settings = state.settings.read();
+    let marimba =
+        crate::platform::sonido::al_empezar(state_settings.sonido_al_empezar, !fuentes.ninguna());
+    let con_marco = state_settings.marco_al_grabar;
+    drop(state_settings);
+    crate::platform::sonido::sonar_al_empezar(marimba);
+
+    // El marco alrededor de lo que se graba. Sin el no queda ni un pixel que diga que zona se
+    // esta grabando: quien graba un tutorial mueve ventanas y abre menus, y sin marco no sabe
+    // si lo que hace cae dentro hasta que ve el video minutos despues. Va fuera de la region,
+    // y las tiras estan fuera de toda captura (`fuera_de_la_captura`), asi que no se graban.
+    let marco = con_marco
+        .then(|| {
+            crate::platform::marco::Marco::abrir(region, crate::platform::marco::escala_en(region))
+        })
+        .transpose()
+        .map_err(|error| {
+            // Un marco que no se abre no impide grabar: se apunta y se sigue.
+            eprintln!("[winshotx] sin marco: {error}");
+        })
+        .ok()
+        .flatten();
+
     let audio = if fuentes.ninguna() {
         None
     } else {
@@ -189,11 +248,17 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
     let frames_counter = Arc::new(AtomicU64::new(0));
     let bytes_counter = Arc::new(AtomicU64::new(0));
 
+    // El anotador va en su propio hilo, mirando el raton cada 16 ms: sin el cursor cocido en
+    // la imagen, un raton que se mueve sobre una pantalla quieta no genera fotogramas.
+    let anotador = crate::record::anotador::Muestreador::empezar(
+        crate::record::anotador::Anotador::new(region, options.highlight_clicks, options.highlight_keys),
+        pause.clone(),
+    );
+    let marcador = anotador.anotador().clone();
+
     let writer_frames = frames_counter.clone();
     let writer_bytes = bytes_counter.clone();
     let writer_stop = stop.clone();
-    let marcar_clics = options.highlight_clicks;
-    let marcar_teclas = options.highlight_keys;
     let writer = std::thread::spawn(move || -> Result<SessionData> {
         let mut session = session_seed;
         session.has_audio = audio.is_some();
@@ -203,57 +268,7 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
         let formato_audio = audio.as_ref().map(|a| a.formato);
         let mut encoder = build_preview_encoder(&session, formato_audio);
         let mut last_ts = 0u64;
-
-        // El sonido va a dos sitios a la vez: al MP4 de vista previa, para poder oirlo de
-        // una pieza, y a un archivo en crudo, que es lo que se recorta al exportar. Sin el
-        // archivo, el video que guarda el usuario sale mudo, porque la exportacion vuelve
-        // a codificar desde los fotogramas y ahi no hay sonido ninguno.
-        // Los clics que todavia se ven. El vigilante mira los botones en cada fotograma,
-        // que es mucho mas barato y mucho menos peligroso que engancharse al raton del
-        // sistema: un enganche mal hecho le deja el escritorio a tirones a quien lo tenga.
-        let mut vigilante = crate::record::raton::Vigilante::default();
-        let mut clics: Vec<crate::record::realce::Clic> = Vec::new();
-        // Los que se guardan en la sesion, en coordenadas de la region y para siempre.
-        // Los de arriba son los que todavia se estan dibujando y se olvidan enseguida.
-        let mut anotados: Vec<crate::encode::zoom::Clic> = Vec::new();
-        let mut atajos: Vec<crate::record::teclas::Atajo> = Vec::new();
-        // Donde esta el raton en cada fotograma. Cuesta una llamada al sistema, la misma
-        // que ya se hace para los clics, y permite dibujar el cursor al exportar.
-        let mut rastro: Vec<(u64, i32, i32)> = Vec::new();
-        let mut teclado = crate::record::teclas::Vigilante::default();
-        let mut atajo: Option<crate::record::teclas::Atajo> = None;
-        let mut pastillas = crate::record::pastilla::Cache::default();
-
-        let mut audio_file = audio.as_ref().and_then(|_| {
-            std::fs::File::create(session.audio_path())
-                .ok()
-                .map(std::io::BufWriter::new)
-        });
-        let mut bytes_de_audio: u64 = 0;
-
-        let volcar_audio = |enc: &mut Option<windows_capture::encoder::VideoEncoder>,
-                                archivo: &mut Option<std::io::BufWriter<std::fs::File>>,
-                                escritos: &mut u64| {
-            use std::io::Write;
-            let Some(captura) = audio.as_ref() else { return };
-            while let Ok(trozo) = captura.trozos.try_recv() {
-                let pcm = crate::record::audio::a_pcm16(&trozo.datos);
-                if let Some(f) = archivo.as_mut() {
-                    if f.write_all(&pcm).is_ok() {
-                        *escritos += pcm.len() as u64;
-                    }
-                }
-                let Some(codificador) = enc.as_mut() else { continue };
-                if codificador
-                    .send_audio_buffer(&pcm, trozo.desde_el_inicio)
-                    .is_err()
-                {
-                    // El sonido se queda fuera de la vista previa, pero la imagen sigue y
-                    // el archivo en crudo tambien: el video exportado saldra con sonido.
-                    *enc = None;
-                }
-            }
-        };
+        let mut salida = SalidaDeAudio::abrir(audio, &session.dir);
 
         // El fin de la grabacion no puede depender de que el canal se cierre: si la
         // pantalla esta quieta no llegan fotogramas y el hilo se quedaria esperando.
@@ -264,6 +279,9 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
                     if writer_stop.load(Ordering::Relaxed) {
                         break;
                     }
+                    // Con la pantalla quieta no llegan fotogramas, pero el sonido sigue: se
+                    // vuelca aqui para que no se acumule en memoria hasta el siguiente.
+                    salida.volcar(&mut encoder);
                     continue;
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -271,74 +289,11 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
             last_ts = frame.ts_ms;
             let mut rgba = bgra_to_rgba(&frame.bgra);
 
-            // El aro se pinta en el fotograma que se guarda, no en la pantalla: pintarlo
-            // encima del escritorio seria otra ventana transparente, que ademas se colaria
-            // en cualquier otra captura.
-            // Los clics se anotan SIEMPRE, aunque no se hayan pedido los aros: de ahi
-            // sale el zoom, y el zoom se decide al exportar. Quien graba no tiene que
-            // adivinar antes de empezar si despues va a querer que la camara se acerque.
-            if let Some((cx, cy)) = crate::record::raton::cursor() {
-                rastro.push((frame.ts_ms, cx - region.x, cy - region.y));
-            }
-            if let Some(clic) = vigilante.mirar(frame.ts_ms) {
-                anotados.push(crate::encode::zoom::Clic {
-                    ms: clic.ms,
-                    x: clic.x - region.x,
-                    y: clic.y - region.y,
-                    derecho: clic.derecho,
-                });
-                if marcar_clics {
-                    clics.push(clic);
-                }
-            }
-            if marcar_clics {
-                crate::record::realce::olvidar_viejos(&mut clics, frame.ts_ms);
-            }
-            // Las teclas tambien se anotan siempre: la pastilla se dibuja al exportar.
-            if let Some(nuevo) = teclado.mirar(frame.ts_ms) {
-                // El raton viene en coordenadas del escritorio; se guarda en las de la
-                // region, como los clics, para que el zoom no tenga que saber de monitores.
-                atajos.push(crate::record::teclas::Atajo {
-                    x: nuevo.x - region.x,
-                    y: nuevo.y - region.y,
-                    ..nuevo.clone()
-                });
-                if marcar_teclas {
-                    atajo = Some(nuevo);
-                }
-            }
-
-            // Se monta la imagen UNA vez aunque haya que pintar las dos cosas: cada vuelta
-            // copia dos millones de pixeles y a treinta por segundo eso se nota.
-            let hay_teclas = atajo.as_ref().is_some_and(|a| {
-                crate::record::pastilla::opacidad(
-                    frame.ts_ms.saturating_sub(a.ms),
-                    crate::record::teclas::DURACION_MS,
-                ) > 0.0
-            });
-            if !clics.is_empty() || hay_teclas {
-                if let Some(mut imagen) = image::RgbaImage::from_raw(width, height, rgba.clone()) {
-                    if !clics.is_empty() {
-                        crate::record::realce::pintar(
-                            &mut imagen,
-                            &clics,
-                            region.x,
-                            region.y,
-                            frame.ts_ms,
-                        );
-                    }
-                    if let Some(a) = atajo.as_ref().filter(|_| hay_teclas) {
-                        let opaca = crate::record::pastilla::opacidad(
-                            frame.ts_ms.saturating_sub(a.ms),
-                            crate::record::teclas::DURACION_MS,
-                        );
-                        if let Some(dibujo) = pastillas.pastilla(&a.texto) {
-                            crate::record::pastilla::pegar(&mut imagen, dibujo, opaca);
-                        }
-                    }
-                    rgba = imagen.into_raw();
-                }
-            }
+            // Los aros y la pastilla se pintan AQUI, sobre el fotograma que se guarda, solo si
+            // se pidieron: pintarlo encima del escritorio seria otra ventana transparente, que
+            // ademas se colaria en cualquier otra captura. El resto de lo anotado (cursor,
+            // clics, teclas) se decide al exportar.
+            marcador.lock().pintar(&mut rgba, width, height, frame.ts_ms);
 
             if cache.push_rgba(&rgba, width, height, frame.ts_ms)? {
                 writer_frames.store(cache.frame_count() as u64, Ordering::Relaxed);
@@ -354,26 +309,35 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
                     encoder = None;
                 }
             }
-            volcar_audio(&mut encoder, &mut audio_file, &mut bytes_de_audio);
+            salida.volcar(&mut encoder);
         }
 
         // Lo ultimo que quedo sonando, ya con la captura parada.
-        volcar_audio(&mut encoder, &mut audio_file, &mut bytes_de_audio);
-        if let Some(captura) = audio {
-            let formato = captura.formato;
-            captura.parar();
-            if let Some(mut f) = audio_file.take() {
-                use std::io::Write;
-                let _ = f.flush();
+        let anotaciones = anotador.terminar();
+        session.clics = anotaciones.clics;
+        session.teclas = anotaciones.teclas;
+        session.cursor = anotaciones.cursor;
+        session.formas = anotaciones.formas;
+        session.escritura = anotaciones.escritura;
+        session.cambios_puntero = anotaciones.cambios_puntero;
+        // Las imagenes de los punteros, a disco: son lo que el exportador dibuja. Una que no
+        // se pueda escribir se queda fuera y se dibuja la flecha en su lugar, que es mejor que
+        // perder la grabacion.
+        for (id, p) in anotaciones.punteros.iter().enumerate() {
+            let archivo = session.dir.join(format!("cursor-{id}.png"));
+            if crate::encode::png::save(&p.imagen, &archivo, p.imagen.width(), p.imagen.height()).is_ok() {
+                session.punteros.push(crate::contrato::PunteroGuardado {
+                    id: id as u32,
+                    ancho: p.imagen.width(),
+                    alto: p.imagen.height(),
+                    caliente: p.caliente,
+                    archivo: archivo.to_string_lossy().to_string(),
+                });
             }
-            // Sin un solo byte no hay sonido que exportar, y decir que lo hay dejaria al
-            // exportador buscando un archivo vacio.
-            session.audio = (bytes_de_audio > 0).then_some(crate::record::AudioInfo {
-                channels: formato.canales,
-                sample_rate: formato.muestras_por_segundo,
-            });
-            session.has_audio = session.audio.is_some();
         }
+
+        (session.audio, session.pistas) = salida.cerrar(&mut encoder);
+        session.has_audio = session.audio.is_some();
 
         if let Some(enc) = encoder.take() {
             if enc.finish().is_err() {
@@ -384,9 +348,6 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
         }
 
         session.frames = cache.finish(last_ts, session.fps)?;
-        session.clics = anotados;
-        session.teclas = atajos;
-        session.cursor = rastro;
         record::generate_thumbnails(&mut session)?;
         session.persist()?;
         Ok(session)
@@ -416,6 +377,7 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
         frames: frames_counter,
         bytes: bytes_counter,
         control: Some(control),
+        marco,
         writer: Some(writer),
     };
 
@@ -431,6 +393,12 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
         cursor_baked: options.capture_cursor,
         format: options.format,
         mp4_path: None,
+        // Al empezar no hay pistas todavia: se llenan al parar.
+        sonido_pc: None,
+        microfono: None,
+        pico_pc: None,
+        pico_microfono: None,
+        subida_pc: None,
     };
 
     *state.recording.lock() = Some(recording);
@@ -444,6 +412,142 @@ pub fn start(app: &AppHandle, region: Rect, options: RecordOptions) -> Result<Se
 #[cfg(not(windows))]
 pub fn start(_app: &AppHandle, _region: Rect, _options: RecordOptions) -> Result<SessionInfo> {
     Err(AppError::Unsupported)
+}
+
+/// El sonido de la grabacion: a sus archivos, y al MP4 de vista previa.
+///
+/// El sonido va a dos sitios a la vez: al MP4 de vista previa, para poder oirlo de una pieza,
+/// y a sus WAV, que son lo que se recorta al exportar. Sin los archivos, el video que guarda
+/// el usuario sale mudo, porque la exportacion vuelve a codificar desde los fotogramas y ahi
+/// no hay sonido ninguno.
+///
+/// **El sonido del PC y la voz van cada uno a su archivo** (`record::pistas`), en el mismo
+/// reloj y del mismo largo, para poder bajar uno sin bajar el otro al guardar. La vista previa
+/// en vivo sigue llevando los dos sumados, como antes.
+#[cfg(windows)]
+struct SalidaDeAudio {
+    captura: Option<crate::record::audio::Captura>,
+    pc: Option<record::pistas::EscritorWav>,
+    microfono: Option<record::pistas::EscritorWav>,
+    /// Donde va el WAV de la voz cuando acompanna al PC: se crea con el primer trozo que la
+    /// trae. Si el microfono no se llego a abrir, no llega ninguno y no hay pista de voz.
+    voz_pendiente: Option<(std::path::PathBuf, record::AudioInfo)>,
+}
+
+#[cfg(windows)]
+impl SalidaDeAudio {
+    fn abrir(
+        captura: Option<crate::record::audio::Captura>,
+        dir: &std::path::Path,
+    ) -> Self {
+        use record::pistas::{EscritorWav, ARCHIVO_MICROFONO, ARCHIVO_PC};
+        let Some(c) = captura.as_ref() else {
+            return Self {
+                captura,
+                pc: None,
+                microfono: None,
+                voz_pendiente: None,
+            };
+        };
+        let info = record::AudioInfo {
+            channels: c.formato.canales,
+            sample_rate: c.formato.muestras_por_segundo,
+        };
+        let crear = |nombre: &str| EscritorWav::crear(&dir.join(nombre), info).ok();
+        // El maestro es el PC si se graba; si no, el maestro ES la voz y va a su archivo.
+        let pc = c.fuentes.sistema.then(|| crear(ARCHIVO_PC)).flatten();
+        let microfono = (!c.fuentes.sistema && c.fuentes.microfono)
+            .then(|| crear(ARCHIVO_MICROFONO))
+            .flatten();
+        let voz_pendiente =
+            (c.fuentes.sistema && c.fuentes.microfono).then(|| (dir.join(ARCHIVO_MICROFONO), info));
+        Self {
+            captura,
+            pc,
+            microfono,
+            voz_pendiente,
+        }
+    }
+
+    /// Lo que haya sonado desde la ultima vez: a sus archivos y, si sigue vivo, al codificador
+    /// de la vista previa. Si el codificador falla, el sonido se queda fuera de la vista previa
+    /// pero la imagen sigue y los archivos tambien: el video exportado saldra con sonido.
+    fn volcar(&mut self, encoder: &mut Option<windows_capture::encoder::VideoEncoder>) {
+        let Some(captura) = self.captura.as_ref() else {
+            return;
+        };
+        while let Ok(trozo) = captura.trozos.try_recv() {
+            let maestro = crate::record::audio::a_pcm16(&trozo.datos);
+            let voz = trozo.voz.as_deref().map(crate::record::audio::a_pcm16);
+            if captura.fuentes.sistema {
+                if let Some(wav) = self.pc.as_mut() {
+                    wav.escribir(&maestro);
+                }
+                if let Some(voz) = voz.as_ref() {
+                    if let Some((ruta, info)) = self.voz_pendiente.take() {
+                        self.microfono = record::pistas::EscritorWav::crear(&ruta, info).ok();
+                    }
+                    if let Some(wav) = self.microfono.as_mut() {
+                        wav.escribir(voz);
+                    }
+                }
+            } else if let Some(wav) = self.microfono.as_mut() {
+                // Sin el PC, el maestro ES la voz.
+                wav.escribir(&maestro);
+            }
+            let Some(codificador) = encoder.as_mut() else {
+                continue;
+            };
+            let para_oir = match voz {
+                Some(_) => crate::record::audio::a_pcm16(&trozo.mezcla()),
+                None => maestro,
+            };
+            if codificador
+                .send_audio_buffer(&para_oir, trozo.desde_el_inicio)
+                .is_err()
+            {
+                *encoder = None;
+            }
+        }
+    }
+
+    /// Para la captura, vacia lo ultimo y dice que sonido hay y en que archivos. Decir que lo
+    /// hay sin un byte dejaria al exportador buscando un archivo vacio.
+    fn cerrar(
+        mut self,
+        encoder: &mut Option<windows_capture::encoder::VideoEncoder>,
+    ) -> (
+        Option<record::AudioInfo>,
+        Option<crate::contrato::PistasGrabadas>,
+    ) {
+        use record::pistas::{ARCHIVO_MICROFONO, ARCHIVO_PC};
+        self.volcar(encoder);
+        let Some(captura) = self.captura.take() else {
+            return (None, None);
+        };
+        let formato = captura.formato;
+        captura.parar();
+        // Las dos a la vez: el eco de los altavoces fuera del microfono, y el PC subido si
+        // llego casi mudo (`pistas::cerrar_las_dos`).
+        let cerradas = record::pistas::cerrar_las_dos(self.pc.take(), self.microfono.take());
+        let pistas = crate::contrato::PistasGrabadas {
+            sistema: cerradas.pc.map(|_| ARCHIVO_PC.to_string()),
+            microfono: cerradas.microfono.map(|_| ARCHIVO_MICROFONO.to_string()),
+            pico_sistema: cerradas.pc.map(|(pico, _)| pico),
+            pico_microfono: cerradas.microfono,
+            subida_sistema: cerradas.pc.and_then(|(_, subida)| subida),
+            volumen_sistema: None,
+            volumen_microfono: None,
+        };
+        if pistas.sistema.is_none() && pistas.microfono.is_none() {
+            return (None, None);
+        }
+        let info = record::AudioInfo {
+            channels: formato.canales,
+            sample_rate: formato.muestras_por_segundo,
+        };
+        (Some(info), Some(pistas))
+    }
 }
 
 #[cfg(windows)]
@@ -615,6 +719,8 @@ pub fn set_paused(app: &AppHandle, paused: bool) -> Result<()> {
             .fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
     recording.pause.store(paused, Ordering::Relaxed);
+    // El marco lo dice tambien: en pausa la linea y su luz pasan a ambar.
+    recording.pausado(paused);
     Ok(())
 }
 
@@ -643,6 +749,11 @@ pub fn session_from_image(app: &AppHandle, image: &RgbaImage, region: Rect) -> R
         cursor_capturado: false,
         teclas: Vec::new(),
         cursor: Vec::new(),
+        formas: Vec::new(),
+        punteros: Vec::new(),
+        cambios_puntero: Vec::new(),
+        escritura: Vec::new(),
+        pistas: None,
         width: image.width(),
         height: image.height(),
         mp4_path: None,

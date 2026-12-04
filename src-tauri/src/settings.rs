@@ -74,6 +74,14 @@ pub struct Settings {
     pub highlight_keys: bool,
     pub fps: u32,
     pub play_sound: bool,
+    /// La marimba al empezar a grabar. Suena y acaba antes de abrir la captura de sonido, asi
+    /// que no queda dentro del video.
+    #[serde(default = "marimba_encendida")]
+    pub sonido_al_empezar: bool,
+    /// El marco que se ve alrededor de lo que se esta grabando. Es la unica forma de saber que
+    /// zona se esta grabando sin mirar la barra.
+    #[serde(default = "marco_encendido")]
+    pub marco_al_grabar: bool,
     pub show_magnifier: bool,
     pub start_with_windows: bool,
     /// Segundos de espera antes de congelar la pantalla. 0 es sin espera, que es lo de
@@ -126,6 +134,8 @@ impl Default for Settings {
             highlight_keys: false,
             fps: 30,
             play_sound: false,
+            sonido_al_empezar: true,
+            marco_al_grabar: true,
             show_magnifier: true,
             start_with_windows: false,
             capture_delay_seconds: 0,
@@ -144,6 +154,18 @@ fn default_save_dir() -> String {
     dirs_pictures()
         .map(|p| p.join("winshotx").to_string_lossy().to_string())
         .unwrap_or_else(|| ".".to_string())
+}
+
+/// La marimba de empezar nace encendida: es la que dice que la grabacion empieza, y sin ella
+/// el primer segundo del video es la pantalla sin mas. Quien la apague no la vuelve a oir.
+fn marimba_encendida() -> bool {
+    true
+}
+
+/// Y el marco alrededor de lo grabado, tambien: sin el no queda ni un pixel que diga que zona
+/// se esta grabando.
+fn marco_encendido() -> bool {
+    true
 }
 
 fn dirs_pictures() -> Option<PathBuf> {

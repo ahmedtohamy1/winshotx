@@ -17,3 +17,6 @@ docs/METAS.md
 docs/SEO-ESTADO.md
 docs/investigacion/
 .playwright-mcp/
+
+# Indice local del buzon de codigo de DSH: no viaja al repositorio.
+.dsh-code-index/

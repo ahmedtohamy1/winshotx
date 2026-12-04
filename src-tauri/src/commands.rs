@@ -204,6 +204,19 @@ fn entregar(
             crate::platform::clipboard::copy_text(&texto)?;
             result.copied = true;
         }
+        // Lo que dice el codigo QR de la captura, al portapapeles. Si hay varios, uno por
+        // linea. Es la hermana de «Copiar el texto»: se elige el trozo donde esta el codigo y
+        // lo que dice acaba donde haga falta, sin sacar el movil.
+        "qr" => {
+            let textos = crate::qr::leer(&image);
+            if textos.is_empty() {
+                return Err(AppError::Msg(
+                    "No he encontrado ningún código QR en esa captura.".into(),
+                ));
+            }
+            crate::platform::clipboard::copy_text(&textos.join("\n"))?;
+            result.copied = true;
+        }
         // Dejar la captura flotando encima de todo. El PNG va a la carpeta temporal y no
         // a la de capturas del usuario: anclar es mirar algo un rato, no guardarlo, y
         // llenarle la carpeta de recortes que no ha pedido seria un mal negocio.

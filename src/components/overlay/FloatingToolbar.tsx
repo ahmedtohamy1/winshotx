@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, Circle, Copy, Download, Pencil, Pin, Square, Type, Undo2, X } from "lucide-react";
+import { ArrowUpRight, Check, Circle, Copy, Download, Pencil, Pin, QrCode, Square, Type, Undo2, X } from "lucide-react";
 import type { CaptureMode } from "../../lib/types";
 import { GlassPanel } from "../ui/GlassPanel";
 import { IconButton } from "../ui/IconButton";
@@ -20,6 +20,8 @@ interface Props {
   onPin: () => void;
   /** Lee el texto de la captura y lo copia, sin la imagen. */
   onText: () => void;
+  /** Lee los códigos QR de la captura y copia lo que dicen, uno por línea. */
+  onQr: () => void;
   onRecord: () => void;
   onCancel: () => void;
   herramienta?: "arrow" | "box" | null;
@@ -49,6 +51,7 @@ export function FloatingToolbar({
   onEdit,
   onPin,
   onText,
+  onQr,
   onRecord,
   onCancel,
   herramienta = null,
@@ -149,6 +152,13 @@ export function FloatingToolbar({
               onClick={onText}
               disabled={busy}
             />
+            <IconButton
+              icon={QrCode}
+              label={t("Leer el código QR")}
+              shortcut="Q"
+              onClick={onQr}
+              disabled={busy}
+            />
           </>
         ) : (
           // Un botón, y grande: aquí ya está elegido si es vídeo o GIF. Lo que falta es
@@ -175,3 +185,4 @@ export function FloatingToolbar({
     </div>
   );
 }
+

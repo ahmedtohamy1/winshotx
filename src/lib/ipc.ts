@@ -114,3 +114,19 @@ export const useWinShiftS = (enabled: boolean) =>
 export const restartShell = () => invoke<ShortcutStatus>("restart_shell");
 
 export const quitApp = () => invoke<void>("quit_app");
+
+/** Elige un sonido de clic propio del disco. `null` si se cancela. */
+export const elegirSonidoDeClic = () => invoke<string | null>("elegir_sonido_de_clic");
+
+/** Lo copia a la carpeta de la app, ya preparado, y devuelve la ruta de la copia. */
+export const importarSonidoDeClic = (origen: string) =>
+  invoke<string>("importar_sonido_de_clic", { origen });
+
+/**
+ * Las muestras del clic elegido, para que la vista previa suene igual que el vídeo: coma
+ * flotante de 32 bits, mono, a 48 kHz. Las mismas que se mezclan al exportar.
+ */
+export const muestrasDeClic = async (clic: import("./contrato").ClicElegido | null) => {
+  const bytes = await invoke<ArrayBuffer>("muestras_de_clic", { clic });
+  return new Float32Array(bytes);
+};

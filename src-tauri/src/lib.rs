@@ -1,14 +1,17 @@
 pub mod archivos;
 pub mod capture;
 pub(crate) mod commands;
+pub mod contrato;
 pub mod encode;
 pub mod error;
 mod exporter;
 mod hotkeys;
 mod platform;
+pub mod qr;
 pub mod record;
 mod recorder;
 mod settings;
+mod sonidos;
 mod state;
 mod textos;
 mod tray;
@@ -195,6 +198,9 @@ pub fn run() {
             commands::open_windows_apps,
             commands::remove_snipping_tool,
             commands::quit_app,
+            sonidos::elegir_sonido_de_clic,
+            sonidos::importar_sonido_de_clic,
+            sonidos::muestras_de_clic,
         ])
         .build(tauri::generate_context!())
         .expect("no se ha podido construir la aplicacion")
@@ -207,3 +213,5 @@ pub fn run() {
             }
         });
 }
+
+

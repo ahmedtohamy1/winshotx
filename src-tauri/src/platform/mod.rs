@@ -10,8 +10,13 @@
 pub mod autostart;
 pub mod clipboard;
 pub mod desktop_icons;
+// El marco que se ve alrededor de lo que se esta grabando, y su figura.
+#[cfg(windows)]
+pub mod marco;
+pub mod marco_comun;
 pub mod ocr;
 pub mod snipping;
+pub mod sonido;
 pub mod window_style;
 
 use std::path::Path;

@@ -395,6 +395,30 @@ export function SettingsApp({ onVerBienvenida, arrancarTour = false }: SettingsA
                 <Section title={t("Cómo se graba")} tour="como-se-graba">
                   <Row
                     icon={<Video className="size-4" />}
+                    label={t("Marco alrededor de lo que se graba")}
+                    hint={t("para saber siempre qué zona es, en tus pantallas y no en el vídeo")}
+                    control={
+                      <Switch
+                        checked={settings.marcoAlGrabar}
+                        onChange={(v) => patch({ marcoAlGrabar: v })}
+                        label={t("Marco alrededor de lo que se graba")}
+                      />
+                    }
+                  />
+                  <Row
+                    icon={<Volume2 className="size-4" />}
+                    label={t("Marimba al empezar")}
+                    hint={t("suena y acaba antes de capturar, así que no sale en el vídeo")}
+                    control={
+                      <Switch
+                        checked={settings.sonidoAlEmpezar}
+                        onChange={(v) => patch({ sonidoAlEmpezar: v })}
+                        label={t("Marimba al empezar")}
+                      />
+                    }
+                  />
+                  <Row
+                    icon={<Video className="size-4" />}
                     label={t("Grabar región")}
                     hint={
                       shortcuts.record ? t("el mismo atajo la termina") : t("esa combinación está ocupada")

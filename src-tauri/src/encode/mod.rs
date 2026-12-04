@@ -1,4 +1,5 @@
 pub mod anotacion;
+pub mod clic;
 pub mod cursor;
 pub mod escalar;
 pub mod estudio;
@@ -9,4 +10,5 @@ pub mod marco;
 pub mod mp4;
 pub mod png;
 pub mod recorte;
+pub mod wav;
 pub mod zoom;

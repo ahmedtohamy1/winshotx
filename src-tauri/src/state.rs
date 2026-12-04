@@ -25,10 +25,23 @@ pub struct RecordingState {
     pub bytes: Arc<AtomicU64>,
     #[cfg(windows)]
     pub control: Option<crate::record::win::Control>,
+    /// El marco que rodea lo que se esta grabando. Vive aqui para que se cierre al parar: al
+    /// soltarlo se cierra solo (ver `Marco::drop`).
+    #[cfg(windows)]
+    pub marco: Option<crate::platform::marco::Marco>,
     pub writer: Option<JoinHandle<Result<SessionData>>>,
 }
 
 impl RecordingState {
+    /// Pone el marco en pausa o grabando: la linea y su luz cambian de color.
+    pub fn pausado(&self, pausado: bool) {
+        #[cfg(windows)]
+        if let Some(marco) = self.marco.as_ref() {
+            marco.pausado(pausado);
+        }
+        let _ = pausado;
+    }
+
     pub fn elapsed_ms(&self) -> u64 {
         (self.started.elapsed().as_millis() as u64)
             .saturating_sub(self.paused_ms.load(std::sync::atomic::Ordering::Relaxed))
